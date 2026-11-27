@@ -20,8 +20,10 @@
 
 ## 二、API 与写法参考
 
+### 1. 类型与脚手架参考（日常开发首选）
+
 - **参考仓库**：`https://github.com/StageDog/tavern_helper_template`
-- **本地默认路径**：`/app/tavern_helper_template`（下述路径均相对于该仓库根目录）
+- **本地路径**：`/app/tavern_helper_template`（下述路径均相对于该仓库根目录）
 
 编写或修改脚本时，**严禁盲猜酒馆助手接口或编写防御性探测代码**（如 `typeof window.xxx === 'function'`、轮询 `window.TavernHelper` 等）。涉及酒馆助手 API、内置库、事件、STScript 命令或脚本生命周期机制时，先去参考仓库查阅：
 
@@ -29,3 +31,10 @@
 2. **接口签名与示例**：按需在 `@types/` 下查找并读取对应的 `.d.ts` 文件。
 3. **脚本运行机制**：参考 `.agents/skills/tavern-helper-script/SKILL.md`（了解脚本无沙盒 iframe 环境、全局 `$` / `_` / `toastr`、样式挂载到主页面及 `pagehide` 卸载清理机制）。
 4. **斜杠命令**：仅当无对应 JS 接口时，查阅 `slash_command.txt`。
+
+### 2. 上游完整源码（排查底层实现与上游改动）
+
+排查 API 底层行为、防抖/缓存机制、事件触发时机或上游更新影响时，直接本地 `rg` / `read` 查阅（需要看最新上游变更时可执行 `git pull`）：
+
+- **酒馆助手源码**：`/app/JS-Slash-Runner`（`https://github.com/N0VI028/JS-Slash-Runner`，API 实现在 `src/function/`，工具与兼容层在 `src/util/`）
+- **SillyTavern 源码**：`/app/SillyTavern`（`https://github.com/SillyTavern/SillyTavern`，前端核心逻辑在 `public/scripts/`）
