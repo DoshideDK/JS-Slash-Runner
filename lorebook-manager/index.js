@@ -278,7 +278,7 @@
     eventOn(getButtonEvent(buttonName), openFn);
     replaceScriptInfo(
       [
-        '版本: 1.6.2',
+        '版本: 1.6.3',
         '类型: 酒馆助手脚本',
         '入口: 点击“' + buttonName + '”。',
         '功能: 全局世界书预设。',
@@ -287,7 +287,7 @@
   }
 
   const WBM = {
-    version: '1.6.2',
+    version: '1.6.3',
     name: '世界书管理器',
     /** 旧版本地存储键，仅作迁移与本机回退使用 */
     storageKey: 'wbm.settings.v1',
@@ -630,6 +630,7 @@
       $foot.append($button);
     }
 
+    $mask.on('mousedown touchstart', event => event.stopPropagation());
     $mask.on('click', event => {
       if (event.target === $mask.get(0)) api.close('mask');
     });
@@ -1205,6 +1206,8 @@
       <div class="wbm-resize" title="调整大小"></div>`;
 
     const $overlay = $('<section id="wbm_overlay"></section>').html(html).appendTo(UI_DOCUMENT.body);
+    // 阻止 mousedown/touchstart 冒泡到 <html>，避免触发 SillyTavern 的“点击外部自动收起顶栏抽屉（如世界书面板）”
+    $overlay.on('mousedown touchstart', event => event.stopPropagation());
     state.$overlay = $overlay;
     state.domReady = true;
 
