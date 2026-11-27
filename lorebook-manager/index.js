@@ -278,7 +278,7 @@
     eventOn(getButtonEvent(buttonName), openFn);
     replaceScriptInfo(
       [
-        '版本: 1.7.0',
+        '版本: 1.7.1',
         '类型: 酒馆助手脚本',
         '入口: 点击“' + buttonName + '”。',
         '功能: 全局世界书预设。',
@@ -287,7 +287,7 @@
   }
 
   const WBM = {
-    version: '1.7.0',
+    version: '1.7.1',
     name: '世界书管理器',
     /** 旧版本地存储键，仅作迁移与本机回退使用 */
     storageKey: 'wbm.settings.v1',
@@ -866,6 +866,11 @@
   async function applyWorldbookPreset(presetId) {
     const preset = (state.preferences.worldbookPresets || []).find(item => item.id === presetId);
     if (!preset) return;
+    try {
+      await refreshWorldbookNames();
+    } catch (error) {
+      console.warn('[世界书管理器] 刷新世界书列表失败', error);
+    }
     const global = safeArray(preset.global).filter(name => state.names.includes(name));
     const missing = safeArray(preset.global).filter(name => !state.names.includes(name));
 
@@ -1214,7 +1219,6 @@
         <div class="wbm-header-actions">
           <button type="button" class="wbm-btn" id="wbm_export_presets" title="把全部预设导出为备份文件"><i class="fa-solid fa-file-export"></i><span class="wbm-btn-label"> 导出</span></button>
           <button type="button" class="wbm-btn" id="wbm_import_presets" title="从备份文件导入预设"><i class="fa-solid fa-file-import"></i><span class="wbm-btn-label"> 导入</span></button>
-          <button type="button" class="wbm-btn" id="wbm_refresh" title="重新读取绑定信息"><i class="fa-solid fa-rotate"></i><span class="wbm-btn-label"> 刷新</span></button>
           <button type="button" class="wbm-icon-btn" id="wbm_close" title="关闭"><i class="fa-solid fa-xmark"></i></button>
           <input type="file" id="wbm_import_file" class="wbm-hidden" accept=".json,application/json" />
         </div>
@@ -1263,15 +1267,6 @@
 
     $overlay.find('.wbm-header-actions').on('pointerdown', event => event.stopPropagation());
     $overlay.find('#wbm_close').on('click', closeManager);
-    $overlay.find('#wbm_refresh').on('click', async () => {
-      try {
-        await refreshWorldbookNames();
-        renderAll();
-        notify('已刷新世界书与绑定信息', 'success');
-      } catch (error) {
-        notify(formatError(error), 'error');
-      }
-    });
     $overlay.find('#wbm_wbp_save').on('click', saveWorldbookPresetFromCurrent);
     $overlay.find('#wbm_export_presets').on('click', exportPresets);
     $overlay.find('#wbm_import_presets').on('click', () => $overlay.find('#wbm_import_file').trigger('click'));
@@ -1625,10 +1620,19 @@
     createMenuEntry();
     createSettingsPanel();
     refreshBindings();
+
+    const syncWorldbookSummary = debounce(() => {
+      if (!state.opened || !state.domReady) return;
+      refreshWorldbookNames().then(renderStats).catch(() => undefined);
+    }, 120);
+    eventOn(tavern_events.WORLDINFO_SETTINGS_UPDATED, syncWorldbookSummary);
+    eventOn(tavern_events.WORLDINFO_UPDATED, syncWorldbookSummary);
+    $('#world_info').on('change.wbm_sync', syncWorldbookSummary);
   }
 
   function destroyWorldbookManager() {
     if (pendingWorldbookSave) pendingWorldbookSave.cancel();
+    $('#world_info').off('.wbm_sync');
     $(UI_WINDOW).off('.wbm_window');
     $(UI_DOCUMENT).find('.wbm-dialog-mask').remove();
     if (state.$overlay) {
