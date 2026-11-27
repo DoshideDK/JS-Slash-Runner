@@ -278,7 +278,7 @@
     eventOn(getButtonEvent(buttonName), openFn);
     replaceScriptInfo(
       [
-        '版本: 1.6.1',
+        '版本: 1.6.2',
         '类型: 酒馆助手脚本',
         '入口: 点击“' + buttonName + '”。',
         '功能: 全局世界书预设。',
@@ -287,7 +287,7 @@
   }
 
   const WBM = {
-    version: '1.6.1',
+    version: '1.6.2',
     name: '世界书管理器',
     /** 旧版本地存储键，仅作迁移与本机回退使用 */
     storageKey: 'wbm.settings.v1',
@@ -498,12 +498,70 @@
   }
 
   /**
-   * 用 mutator 原子地更新某个世界书。
+   * 追踪当前仍在等待 SillyTavern `saveWorldDebounced` 落盘的世界书。
+   * SillyTavern 的 `saveWorldDebounced` 是全局单定时器，酒馆助手的 `replaceWorldbook` 未传 `immediately = true`，
+   * 连续写入不同世界书会导致前一本的后端保存被后一本取消；因此在写入另一本之前先等待前一本落盘完成。
    */
-  async function mutateWorldbook(name, mutator) {
+  let pendingWorldbookSave = null;
+
+  function trackWorldbookSave(name, timeoutMs = 2500) {
+    let settled = false;
+    let timer = null;
+    let handle = null;
+    let resolveFn;
+
+    const cleanup = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (handle) {
+        handle.stop();
+        handle = null;
+      }
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (pendingWorldbookSave === tracker) pendingWorldbookSave = null;
+      resolveFn();
+    };
+
+    const promise = new Promise(resolve => {
+      resolveFn = resolve;
+    });
+
+    handle = eventOn(tavern_events.WORLDINFO_UPDATED, updatedName => {
+      if (updatedName === name) finish();
+    });
+    timer = setTimeout(finish, timeoutMs);
+
+    const tracker = { name, promise, cancel: finish };
+    pendingWorldbookSave = tracker;
+    return tracker;
+  }
+
+  /**
+   * 替换世界书内容并立即刷新编辑器；若上一本不同世界书仍在等待后端防抖落盘，则先等其落盘再写入。
+   */
+  async function saveWorldbookEntriesSafe(name, entries) {
     if (!state.names.includes(name)) throw new Error(`世界书不存在：${name}`);
     return enqueueWorldbook(name, async () => {
-      await updateWorldbookWith(name, mutator, { render: 'debounced' });
+      if (pendingWorldbookSave && pendingWorldbookSave.name !== name) {
+        await pendingWorldbookSave.promise;
+      }
+      if (pendingWorldbookSave && pendingWorldbookSave.name === name) {
+        pendingWorldbookSave.cancel();
+      }
+      const tracker = trackWorldbookSave(name);
+      try {
+        await replaceWorldbook(name, entries, { render: 'immediate' });
+      } catch (error) {
+        tracker.cancel();
+        throw error;
+      }
     });
   }
 
@@ -791,15 +849,21 @@
       if (preset.recordEntries && preset.entryStates && typeof preset.entryStates === 'object') {
         for (const [book, stateMap] of Object.entries(preset.entryStates)) {
           if (!state.names.includes(book) || !stateMap || typeof stateMap !== 'object') continue;
-          await mutateWorldbook(book, entries => {
-            return entries.map(entry => {
-              const uid = getEntryUid(entry);
-              if (uid === null || !Object.prototype.hasOwnProperty.call(stateMap, uid)) return entry;
-              const enabled = !!stateMap[uid];
-              if (entryEnabled(entry) !== enabled) changedEntries++;
+          const entries = await getWorldbook(book);
+          let bookChanged = 0;
+          const nextEntries = entries.map(entry => {
+            const uid = getEntryUid(entry);
+            if (uid === null || !Object.prototype.hasOwnProperty.call(stateMap, uid)) return entry;
+            const enabled = !!stateMap[uid];
+            if (entryEnabled(entry) !== enabled) {
+              bookChanged++;
               return { ...entry, enabled };
-            });
+            }
+            return entry;
           });
+          if (bookChanged === 0) continue;
+          changedEntries += bookChanged;
+          await saveWorldbookEntriesSafe(book, nextEntries);
         }
       }
       await refreshWorldbookNames();
@@ -1524,6 +1588,7 @@
   }
 
   function destroyWorldbookManager() {
+    if (pendingWorldbookSave) pendingWorldbookSave.cancel();
     $(UI_WINDOW).off('.wbm_window');
     $(UI_DOCUMENT).find('.wbm-dialog-mask').remove();
     if (state.$overlay) {
