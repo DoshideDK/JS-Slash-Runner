@@ -278,7 +278,7 @@
     eventOn(getButtonEvent(buttonName), openFn);
     replaceScriptInfo(
       [
-        '版本: 1.6.3',
+        '版本: 1.7.0',
         '类型: 酒馆助手脚本',
         '入口: 点击“' + buttonName + '”。',
         '功能: 全局世界书预设。',
@@ -287,7 +287,7 @@
   }
 
   const WBM = {
-    version: '1.6.3',
+    version: '1.7.0',
     name: '世界书管理器',
     /** 旧版本地存储键，仅作迁移与本机回退使用 */
     storageKey: 'wbm.settings.v1',
@@ -369,6 +369,8 @@
   // 条目工具
   // ---------------------------------------------------------------------------
 
+  const VALID_STRATEGY_TYPES = new Set(['constant', 'selective', 'vectorized']);
+
   function getEntryUid(entry) {
     const uid = Number(entry && entry.uid);
     return Number.isFinite(uid) ? uid : null;
@@ -376,6 +378,28 @@
 
   function entryEnabled(entry) {
     return entry ? entry.enabled !== false : true;
+  }
+
+  function entryStrategyType(entry) {
+    const type = entry && entry.strategy && entry.strategy.type;
+    return VALID_STRATEGY_TYPES.has(type) ? type : 'selective';
+  }
+
+  /**
+   * 兼容旧预设（boolean）与新预设（{ enabled, strategy }）。
+   * 返回 { enabled?: boolean, strategy?: 'constant' | 'selective' | 'vectorized' }。
+   */
+  function parseSavedEntryState(saved) {
+    if (typeof saved === 'boolean') {
+      return { enabled: saved };
+    }
+    if (saved && typeof saved === 'object') {
+      const parsed = {};
+      if (typeof saved.enabled === 'boolean') parsed.enabled = saved.enabled;
+      if (VALID_STRATEGY_TYPES.has(saved.strategy)) parsed.strategy = saved.strategy;
+      return parsed;
+    }
+    return {};
   }
 
   // ---------------------------------------------------------------------------
@@ -737,7 +761,10 @@
         for (const entry of entries) {
           const uid = getEntryUid(entry);
           if (uid === null) continue;
-          stateMap[uid] = entryEnabled(entry);
+          stateMap[uid] = {
+            enabled: entryEnabled(entry),
+            strategy: entryStrategyType(entry),
+          };
         }
         result[name] = stateMap;
       } catch (error) {
@@ -781,10 +808,10 @@
           </div>
           <label class="wbm-check" style="margin-top:11px">
             <input type="checkbox" id="${recordKey}" ${defaultRecord ? 'checked' : ''} />
-            记录并恢复每本世界书内条目的启用/禁用状态
+            记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
           </label>
           <div class="wbm-help" style="margin-left:23px;margin-top:3px">
-            适合“同一批世界书，不同条目开关”的预设。不勾选则只快速切换全局世界书列表。
+            适合“同一批世界书，不同条目开关或触发灯”的预设。不勾选则只快速切换全局世界书列表。
           </div>`,
         buttons: [
           { text: '取消', className: 'wbm-btn-ghost', onClick: () => done(null) },
@@ -855,12 +882,22 @@
           const nextEntries = entries.map(entry => {
             const uid = getEntryUid(entry);
             if (uid === null || !Object.prototype.hasOwnProperty.call(stateMap, uid)) return entry;
-            const enabled = !!stateMap[uid];
-            if (entryEnabled(entry) !== enabled) {
-              bookChanged++;
-              return { ...entry, enabled };
+            const saved = parseSavedEntryState(stateMap[uid]);
+            let changed = false;
+            let nextEntry = entry;
+            if (typeof saved.enabled === 'boolean' && entryEnabled(entry) !== saved.enabled) {
+              nextEntry = { ...nextEntry, enabled: saved.enabled };
+              changed = true;
             }
-            return entry;
+            if (saved.strategy && entryStrategyType(entry) !== saved.strategy) {
+              nextEntry = {
+                ...nextEntry,
+                strategy: { ...(nextEntry.strategy || {}), type: saved.strategy },
+              };
+              changed = true;
+            }
+            if (changed) bookChanged++;
+            return nextEntry;
           });
           if (bookChanged === 0) continue;
           changedEntries += bookChanged;
@@ -1189,7 +1226,7 @@
               <div>
                 <h3 class="wbm-section-title">全局世界书预设</h3>
                 <div class="wbm-section-hint">
-                  快速切换全局启用的世界书组合；可选记录每本世界书内条目的启用/禁用状态。
+                  快速切换全局启用的世界书组合；可选记录每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）。
                 </div>
               </div>
               <button type="button" class="wbm-btn is-primary" id="wbm_wbp_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
