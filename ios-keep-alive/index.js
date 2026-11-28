@@ -36,8 +36,8 @@
   function createSilenceWavUrl(durationSec) {
     const sampleRate = 8000;
     const numSamples = sampleRate * durationSec;
-    const buffer = new ArrayBuffer(44 + numSamples);
-    const view = new DataView(buffer);
+    const buffer = new parentWin.ArrayBuffer(44 + numSamples);
+    const view = new parentWin.DataView(buffer);
 
     writeAscii(view, 0, 'RIFF');
     view.setUint32(4, 36 + numSamples, true);
@@ -53,8 +53,8 @@
     writeAscii(view, 36, 'data');
     view.setUint32(40, numSamples, true);
 
-    new Uint8Array(buffer, 44).fill(0x80);
-    return parentWin.URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+    new parentWin.Uint8Array(buffer, 44).fill(0x80);
+    return parentWin.URL.createObjectURL(new parentWin.Blob([buffer], { type: 'audio/wav' }));
   }
 
   /**
@@ -65,8 +65,8 @@
     const durationSec = 0.55;
     const numSamples = Math.floor(sampleRate * durationSec);
     const dataSize = numSamples * 2;
-    const buffer = new ArrayBuffer(44 + dataSize);
-    const view = new DataView(buffer);
+    const buffer = new parentWin.ArrayBuffer(44 + dataSize);
+    const view = new parentWin.DataView(buffer);
 
     writeAscii(view, 0, 'RIFF');
     view.setUint32(4, 36 + dataSize, true);
@@ -105,7 +105,7 @@
       view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
     }
 
-    return parentWin.URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+    return parentWin.URL.createObjectURL(new parentWin.Blob([buffer], { type: 'audio/wav' }));
   }
 
   function createHiddenAudio(src, loop) {
