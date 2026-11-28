@@ -7,7 +7,7 @@
 
 (() => {
   const LOG_PREFIX = '[iOS后台保活]';
-  const SILENCE_DURATION_SEC = 30;
+  const SILENCE_DURATION_SEC = 15;
   const MAX_KEEP_ALIVE_MS = 10 * 60 * 1000; // 最长保活兜底：10 分钟
   const STOP_GRACE_MS = 1500; // 生成结束后延迟停播，确保消息渲染与落盘完成
 
@@ -29,15 +29,25 @@
     }
   }
 
+  function arrayBufferToWavDataUrl(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x4000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return `data:audio/wav;base64,${btoa(binary)}`;
+  }
+
   /**
-   * 构造 8kHz / 8-bit 单声道纯静音 WAV Blob URL
+   * 构造 8kHz / 8-bit 单声道纯静音 WAV Data URL
    * 8-bit PCM 静音中值为 0x80，避免起停爆音
    */
   function createSilenceWavUrl(durationSec) {
     const sampleRate = 8000;
     const numSamples = sampleRate * durationSec;
-    const buffer = new parentWin.ArrayBuffer(44 + numSamples);
-    const view = new parentWin.DataView(buffer);
+    const buffer = new ArrayBuffer(44 + numSamples);
+    const view = new DataView(buffer);
 
     writeAscii(view, 0, 'RIFF');
     view.setUint32(4, 36 + numSamples, true);
@@ -53,20 +63,20 @@
     writeAscii(view, 36, 'data');
     view.setUint32(40, numSamples, true);
 
-    new parentWin.Uint8Array(buffer, 44).fill(0x80);
-    return parentWin.URL.createObjectURL(new parentWin.Blob([buffer], { type: 'audio/wav' }));
+    new Uint8Array(buffer, 44).fill(0x80);
+    return arrayBufferToWavDataUrl(buffer);
   }
 
   /**
-   * 构造 22.05kHz / 16-bit 轻柔双音提示音 WAV Blob URL（A5 -> D6）
+   * 构造 22.05kHz / 16-bit 轻柔双音提示音 WAV Data URL（A5 -> D6）
    */
   function createChimeWavUrl() {
     const sampleRate = 22050;
     const durationSec = 0.55;
     const numSamples = Math.floor(sampleRate * durationSec);
     const dataSize = numSamples * 2;
-    const buffer = new parentWin.ArrayBuffer(44 + dataSize);
-    const view = new parentWin.DataView(buffer);
+    const buffer = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buffer);
 
     writeAscii(view, 0, 'RIFF');
     view.setUint32(4, 36 + dataSize, true);
@@ -105,7 +115,7 @@
       view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
     }
 
-    return parentWin.URL.createObjectURL(new parentWin.Blob([buffer], { type: 'audio/wav' }));
+    return arrayBufferToWavDataUrl(buffer);
   }
 
   function createHiddenAudio(src, loop) {
@@ -405,8 +415,6 @@
       }
       silenceAudio.remove();
       chimeAudio.remove();
-      parentWin.URL.revokeObjectURL(silenceUrl);
-      parentWin.URL.revokeObjectURL(chimeUrl);
     });
   }
 
