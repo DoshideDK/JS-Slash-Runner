@@ -305,17 +305,17 @@
     eventOn(getButtonEvent(buttonName), openFn);
     replaceScriptInfo(
       [
-        '版本: 1.8.1',
+        '版本: 1.8.2',
         '类型: 酒馆助手脚本',
         '入口: 点击“' + buttonName + '”。',
-        '功能: 全局世界书预设 + API 连接快照（记录当前连接名与世界书一键切换）。',
+        '功能: 全局世界书预设 + 连接预设快照（记录当前连接名与世界书一键切换）。',
       ].join('\n'),
     );
   }
 
   const WBM = {
-    version: '1.8.1',
-    name: '世界书管理器',
+    version: '1.8.2',
+    name: '快照管理器',
     /** 旧版本地存储键，仅作迁移与本机回退使用 */
     storageKey: 'wbm.settings.v1',
   };
@@ -1040,7 +1040,17 @@
         ? `<span class="wbm-badge is-conn" title="API 连接配置：${escapeHtml(connName)}"><i class="fa-solid fa-plug"></i> ${escapeHtml(connName)}</span>`
         : `<span class="wbm-badge is-faint" title="酒馆中未找到此连接配置"><i class="fa-solid fa-plug-circle-xmark"></i> ${escapeHtml(connName)}（不存在）</span>`
       : `<span class="wbm-badge is-faint">未记录连接</span>`;
-    return `${connBadge}${describeWorldbookPresetBadges(snapshot)}`;
+    if (snapshot.recordWorldbooks === false) {
+      return `${connBadge}<span class="wbm-badge">仅切换预设</span>`;
+    }
+    const globalCount = safeArray(snapshot.global).length;
+    const stateBooks =
+      snapshot.entryStates && typeof snapshot.entryStates === 'object' ? Object.keys(snapshot.entryStates).length : 0;
+    const globalBadge = `<span class="wbm-badge is-gold">全局 ${globalCount} 本</span>`;
+    const entryBadge = snapshot.recordEntries
+      ? `<span class="wbm-badge">含条目状态 · ${stateBooks} 本</span>`
+      : `<span class="wbm-badge">不含条目状态</span>`;
+    return `${connBadge}${globalBadge}${entryBadge}`;
   }
 
   async function openConnectionSnapshotDialog(existing = null) {
@@ -1059,13 +1069,15 @@
     try {
       await refreshWorldbookNames();
     } catch (error) {
-      console.warn('[世界书管理器] 刷新世界书列表失败', error);
+      console.warn('[快照管理器] 刷新世界书列表失败', error);
     }
 
     const currentGlobal = Array.from(state.globalNames).filter(name => state.names.includes(name));
     const nameKey = uniqueId('cps_name');
+    const recordWbKey = uniqueId('cps_record_wb');
     const recordKey = uniqueId('cps_record');
     const defaultName = isUpdate ? existing.name : targetConnName;
+    const defaultRecordWb = isUpdate ? existing.recordWorldbooks !== false : true;
     const defaultRecord = isUpdate ? existing.recordEntries !== false : true;
     const connHint = currentConnName
       ? `API 连接配置「${escapeHtml(currentConnName)}」`
@@ -1080,33 +1092,44 @@
       };
 
       const dialog = createDialog({
-        title: isUpdate ? `更新连接快照：${existing.name}` : '保存连接快照',
+        title: isUpdate ? `更新连接预设：${existing.name}` : '保存连接预设',
         body: `
           <div class="wbm-field">
-            <label for="${nameKey}">快照名称</label>
+            <label for="${nameKey}">预设名称</label>
             <input type="text" class="wbm-input" id="${nameKey}" value="${escapeHtml(defaultName)}" placeholder="例如：Claude 主线、DeepSeek 日常" />
           </div>
           <div class="wbm-help" style="margin-top:8px">
-            将记录 ${connHint}，以及当前全局启用的 ${currentGlobal.length} 本世界书${currentGlobal.length ? `：${escapeHtml(currentGlobal.join('、'))}` : '（当前没有全局启用的世界书）'}。
+            将记录 ${connHint}。
           </div>
           <label class="wbm-check" style="margin-top:11px">
-            <input type="checkbox" id="${recordKey}" ${defaultRecord ? 'checked' : ''} />
-            记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
-          </label>`,
+            <input type="checkbox" id="${recordWbKey}" ${defaultRecordWb ? 'checked' : ''} />
+            同时记录当前全局启用的世界书（${currentGlobal.length} 本）
+          </label>
+          <div class="wbm-help" style="margin-left:23px;margin-top:3px">
+            ${currentGlobal.length ? escapeHtml(currentGlobal.join('、')) : '当前没有全局启用的世界书；不勾选则应用时仅切换连接预设。'}
+          </div>
+          <div id="${recordKey}_wrap" style="margin-top:9px;margin-left:23px">
+            <label class="wbm-check">
+              <input type="checkbox" id="${recordKey}" ${defaultRecord ? 'checked' : ''} />
+              记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
+            </label>
+          </div>`,
         buttons: [
           { text: '取消', className: 'wbm-btn-ghost', onClick: () => done(null) },
           {
-            text: isUpdate ? '保存更新' : '保存快照',
+            text: isUpdate ? '保存更新' : '保存预设',
             className: 'wbm-btn is-primary',
             onClick: async () => {
               const name = text($(`#${nameKey}`).val()).trim() || defaultName;
-              const recordEntries = $(`#${recordKey}`).prop('checked');
+              const recordWorldbooks = $(`#${recordWbKey}`).prop('checked');
+              const recordEntries = recordWorldbooks && $(`#${recordKey}`).prop('checked');
               const entryStates = recordEntries ? await collectWorldbookEntryStates(currentGlobal) : {};
               const snapshot = {
                 id: isUpdate ? existing.id : uniqueId('cps'),
                 name,
                 connectionProfileName: targetConnName,
-                global: currentGlobal.slice(),
+                recordWorldbooks,
+                global: recordWorldbooks ? currentGlobal.slice() : [],
                 entryStates,
                 recordEntries,
                 createdAt: isUpdate ? existing.createdAt : Date.now(),
@@ -1120,12 +1143,18 @@
               }
               savePreferences();
               renderAll();
-              notify(`${isUpdate ? '已更新' : '已保存'}连接快照：${name}`, 'success');
+              notify(`${isUpdate ? '已更新' : '已保存'}连接预设：${name}`, 'success');
               done(snapshot);
             },
           },
         ],
         onOpen(api) {
+          const syncRecordWrap = () => {
+            const checked = api.$body.find(`#${recordWbKey}`).prop('checked');
+            api.$body.find(`#${recordKey}_wrap`).toggleClass('wbm-hidden', !checked);
+          };
+          api.$body.find(`#${recordWbKey}`).on('change', syncRecordWrap);
+          syncRecordWrap();
           setTimeout(() => {
             const $input = api.$body.find(`#${nameKey}`);
             $input.trigger('focus');
@@ -1152,7 +1181,7 @@
     if (!snapshot) return;
 
     state.busy = true;
-    state.busyText = `正在应用连接快照：${snapshot.name}…`;
+    state.busyText = `正在应用连接预设：${snapshot.name}…`;
     updateFooterStatus();
     try {
       const connName = text(snapshot.connectionProfileName).trim();
@@ -1172,21 +1201,26 @@
         }
       }
 
-      state.busyText = '正在应用全局世界书…';
-      updateFooterStatus();
-      try {
+      if (snapshot.recordWorldbooks !== false) {
+        state.busyText = '正在应用全局世界书…';
+        updateFooterStatus();
+        try {
+          await refreshWorldbookNames();
+        } catch (error) {
+          console.warn('[快照管理器] 刷新世界书列表失败', error);
+        }
+        const { changedEntries, missing } = await applyWorldbookSnapshot(snapshot);
         await refreshWorldbookNames();
-      } catch (error) {
-        console.warn('[世界书管理器] 刷新世界书列表失败', error);
+        renderAll();
+        const missingWbNote = missing.length ? `；${missing.length} 本世界书已不存在` : '';
+        notify(
+          `已应用连接预设：${snapshot.name}${snapshot.recordEntries ? `（更新 ${changedEntries} 条目状态）` : ''}${connNote}${missingWbNote}`,
+          connNote ? 'warning' : 'success',
+        );
+      } else {
+        renderAll();
+        notify(`已应用连接预设：${snapshot.name}${connNote}`, connNote ? 'warning' : 'success');
       }
-      const { changedEntries, missing } = await applyWorldbookSnapshot(snapshot);
-      await refreshWorldbookNames();
-      renderAll();
-      const missingWbNote = missing.length ? `；${missing.length} 本世界书已不存在` : '';
-      notify(
-        `已应用连接快照：${snapshot.name}${snapshot.recordEntries ? `（更新 ${changedEntries} 条目状态）` : ''}${connNote}${missingWbNote}`,
-        connNote ? 'warning' : 'success',
-      );
     } catch (error) {
       notify(`应用失败：${formatError(error)}`, 'error');
     } finally {
@@ -1199,7 +1233,7 @@
   async function duplicateConnectionSnapshot(snapshotId) {
     const snapshot = (state.preferences.connectionSnapshots || []).find(item => item.id === snapshotId);
     if (!snapshot) return;
-    const name = await inputDialog('复制连接快照', '新快照名称', `${snapshot.name} 副本`, { okText: '复制' });
+    const name = await inputDialog('复制连接预设', '新预设名称', `${snapshot.name} 副本`, { okText: '复制' });
     if (!name) return;
     state.preferences.connectionSnapshots.push({
       ...clone(snapshot),
@@ -1210,13 +1244,13 @@
     });
     savePreferences();
     renderAll();
-    notify(`已复制连接快照：${name}`, 'success');
+    notify(`已复制连接预设：${name}`, 'success');
   }
 
   async function deleteConnectionSnapshot(snapshotId) {
     const snapshot = (state.preferences.connectionSnapshots || []).find(item => item.id === snapshotId);
     if (!snapshot) return;
-    const ok = await confirmDialog('删除连接快照', `确定删除连接快照「${snapshot.name}」吗？（不会影响酒馆的 API 连接配置）`, {
+    const ok = await confirmDialog('删除连接预设', `确定删除连接预设「${snapshot.name}」吗？（不会影响酒馆的 API 连接配置）`, {
       okText: '删除',
       danger: true,
     });
@@ -1224,7 +1258,7 @@
     state.preferences.connectionSnapshots = state.preferences.connectionSnapshots.filter(item => item.id !== snapshotId);
     savePreferences();
     renderAll();
-    notify('连接快照已删除', 'success');
+    notify('连接预设已删除', 'success');
   }
 
   // ---------------------------------------------------------------------------
@@ -1247,9 +1281,9 @@
   function exportPresets() {
     try {
       const backup = collectPresetBackup();
-      downloadFile(`世界书预设备份-${makeTimestamp()}.json`, JSON.stringify(backup, null, 2));
+      downloadFile(`快照备份-${makeTimestamp()}.json`, JSON.stringify(backup, null, 2));
       notify(
-        `已导出：全局世界书预设 ${backup.worldbookPresets.length} 个、连接快照 ${backup.connectionSnapshots.length} 个`,
+        `已导出：全局世界书 ${backup.worldbookPresets.length} 个、连接预设 ${backup.connectionSnapshots.length} 个`,
         'success',
       );
     } catch (error) {
@@ -1268,7 +1302,7 @@
       .map(ensureId)
       .filter(Boolean);
     if (!worldbookPresets.length && !connectionSnapshots.length) {
-      throw new Error('文件里没有可导入的预设或连接快照');
+      throw new Error('文件里没有可导入的预设');
     }
     return { worldbookPresets, connectionSnapshots };
   }
@@ -1327,11 +1361,11 @@
     const wbNew = backup.worldbookPresets.filter(item => !currentWb.some(existing => existing.id === item.id)).length;
     const connNew = backup.connectionSnapshots.filter(item => !currentConn.some(existing => existing.id === item.id)).length;
     const summary =
-      `文件包含：全局世界书预设 ${backup.worldbookPresets.length} 个` +
-      (backup.connectionSnapshots.length ? `，连接快照 ${backup.connectionSnapshots.length} 个` : '') +
+      `文件包含：全局世界书 ${backup.worldbookPresets.length} 个` +
+      (backup.connectionSnapshots.length ? `，连接预设 ${backup.connectionSnapshots.length} 个` : '') +
       `。\n\n` +
-      `合并导入：保留现有项，按 id 覆盖同名项（新增世界书预设 ${wbNew} 个、连接快照 ${connNew} 个）。\n` +
-      `覆盖导入：清空当前预设与快照库，只保留文件内容。`;
+      `合并导入：保留现有项，按 id 覆盖同名项（新增全局世界书 ${wbNew} 个、连接预设 ${connNew} 个）。\n` +
+      `覆盖导入：清空当前预设库，只保留文件内容。`;
     const mode = await askImportMode(summary);
     if (mode === 'cancel') return;
 
@@ -1345,7 +1379,7 @@
     savePreferences();
     renderAll();
     notify(
-      `导入完成：全局世界书预设 ${state.preferences.worldbookPresets.length} 个、连接快照 ${state.preferences.connectionSnapshots.length} 个`,
+      `导入完成：全局世界书 ${state.preferences.worldbookPresets.length} 个、连接预设 ${state.preferences.connectionSnapshots.length} 个`,
       'success',
     );
   }
@@ -1505,7 +1539,7 @@
         <div class="wbm-brand">
           <div class="wbm-brand-icon"><i class="fa-solid fa-book-atlas"></i></div>
           <div>
-            <h2>世界书管理器</h2>
+            <h2>快照管理器</h2>
             <p id="wbm_stats">正在加载酒馆助手……</p>
           </div>
         </div>
@@ -1526,7 +1560,7 @@
           </button>
           <button type="button" class="wbm-tab" data-wbm-tab="connections" role="tab">
             <i class="fa-solid fa-plug"></i>
-            <span>连接快照</span>
+            <span>连接预设</span>
             <span class="wbm-tab-count" id="wbm_tab_count_connections">0</span>
           </button>
         </div>
@@ -1535,7 +1569,7 @@
           <section id="wbm_panel_presets">
             <div class="wbm-section-head">
               <div>
-                <h3 class="wbm-section-title">全局世界书预设</h3>
+                <h3 class="wbm-section-title">全局世界书</h3>
                 <div class="wbm-section-hint">
                   快速切换全局启用的世界书组合；可选记录每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）。
                 </div>
@@ -1548,9 +1582,9 @@
           <section id="wbm_panel_connections" class="wbm-hidden">
             <div class="wbm-section-head">
               <div>
-                <h3 class="wbm-section-title">连接快照</h3>
+                <h3 class="wbm-section-title">连接预设</h3>
                 <div class="wbm-section-hint">
-                  记录当前选中的 API 连接配置名称与全局世界书组合（及条目状态），一键切换；连接配置本身由酒馆「API 连接配置」维护。
+                  记录当前选中的 API 连接配置名称（可选附带全局世界书组合与条目状态），一键切换；连接配置本身由酒馆「API 连接配置」维护。
                 </div>
               </div>
               <button type="button" class="wbm-btn is-primary" id="wbm_cp_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
@@ -1671,15 +1705,15 @@
                   <div class="wbm-preset-meta">${describeConnectionSnapshotBadges(snapshot)}</div>
                 </div>
                 <div class="wbm-preset-actions">
-                  <button type="button" class="wbm-icon-btn" data-cp-action="apply" data-preset-id="${escapeHtml(snapshot.id)}" title="一键切换此连接配置并应用世界书"><i class="fa-solid fa-play"></i></button>
-                  <button type="button" class="wbm-icon-btn" data-cp-action="update" data-preset-id="${escapeHtml(snapshot.id)}" title="用当前连接与世界书更新此快照"><i class="fa-solid fa-rotate"></i></button>
-                  <button type="button" class="wbm-icon-btn" data-cp-action="copy" data-preset-id="${escapeHtml(snapshot.id)}" title="复制快照"><i class="fa-solid fa-clone"></i></button>
-                  <button type="button" class="wbm-icon-btn" data-cp-action="delete" data-preset-id="${escapeHtml(snapshot.id)}" title="删除快照"><i class="fa-solid fa-trash-can"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="apply" data-preset-id="${escapeHtml(snapshot.id)}" title="一键应用此连接预设"><i class="fa-solid fa-play"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="update" data-preset-id="${escapeHtml(snapshot.id)}" title="用当前状态更新此连接预设"><i class="fa-solid fa-rotate"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="copy" data-preset-id="${escapeHtml(snapshot.id)}" title="复制预设"><i class="fa-solid fa-clone"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="delete" data-preset-id="${escapeHtml(snapshot.id)}" title="删除预设"><i class="fa-solid fa-trash-can"></i></button>
                 </div>
               </div>`,
           )
           .join('')
-      : `<div class="wbm-empty"><i class="fa-solid fa-plug"></i><span>暂无连接快照，先在酒馆选择 API 连接配置后点击「保存当前」</span></div>`;
+      : `<div class="wbm-empty"><i class="fa-solid fa-plug"></i><span>暂无连接预设，先在酒馆选择 API 连接配置后点击「保存当前」</span></div>`;
 
     $list.html(html);
 
@@ -1969,9 +2003,9 @@
   function createMenuEntry() {
     if ($('#wbm_menu_item').length) return;
     $('#extensionsMenu').append(`
-      <div id="wbm_menu_item" class="list-group-item flex-container flexGap5 interactable wbm-menu-item" title="世界书管理器">
+      <div id="wbm_menu_item" class="list-group-item flex-container flexGap5 interactable wbm-menu-item" title="快照管理器">
         <i class="fa-solid fa-book-atlas"></i>
-        <span>世界书管理器</span>
+        <span>快照管理器</span>
       </div>`);
     $('#wbm_menu_item').on('click', () => {
       $('#extensionsMenu').fadeOut(150);
@@ -1985,15 +2019,15 @@
       <div id="wbm_settings" class="margin-b-1">
         <div class="inline-drawer">
           <div class="inline-drawer-toggle inline-drawer-header">
-            <b>世界书管理器</b>
+            <b>快照管理器</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
           </div>
           <div class="inline-drawer-content">
             <div class="wbm-help" style="margin-bottom:8px">
-              全局世界书预设 + API 连接配置与世界书绑定快照管理。
+              全局世界书与连接预设快照管理。
             </div>
             <div class="flex-container flexGap5" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <div id="wbm_settings_open" class="menu_button">世界书管理设置</div>
+              <div id="wbm_settings_open" class="menu_button">打开快照管理器</div>
             </div>
           </div>
         </div>
