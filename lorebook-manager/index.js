@@ -176,13 +176,13 @@
       '.wbm-preset-actions .wbm-icon-btn:hover {',
       '  background: rgba(255, 248, 235, 0.07); border-color: var(--wbm-line-strong); color: var(--wbm-text);',
       '}',
-      '.wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="apply"] {',
+      '.wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="apply"], .wbm-preset-actions .wbm-icon-btn[data-cp-action="apply"] {',
       '  color: var(--wbm-gold-bright); background: var(--wbm-gold-dim); border-color: rgba(201, 162, 94, 0.28);',
       '}',
-      '.wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="apply"]:hover {',
+      '.wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="apply"]:hover, .wbm-preset-actions .wbm-icon-btn[data-cp-action="apply"]:hover {',
       '  background: rgba(201, 162, 94, 0.24); border-color: var(--wbm-gold); color: #fff4df;',
       '}',
-      '.wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="delete"]:hover {',
+      '.wbm-preset-actions .wbm-icon-btn[data-wbp-preset-action="delete"]:hover, .wbm-preset-actions .wbm-icon-btn[data-cp-action="delete"]:hover {',
       '  color: var(--wbm-danger); border-color: rgba(212, 106, 106, 0.38); background: rgba(212, 106, 106, 0.1);',
       '}',
       '.wbm-preset-handle {',
@@ -248,8 +248,57 @@
       '  border-top: 1px solid var(--wbm-line); background: rgba(0, 0, 0, 0.15);',
       '}',
       '.wbm-menu-item { cursor: pointer; }',
+      '/* ===== 分段标签页（连接快照 / 全局世界书） ===== */',
+      '.wbm-tabs {',
+      '  display: flex; align-items: center; gap: 6px; padding: 8px 16px;',
+      '  border-bottom: 1px solid var(--wbm-line); background: rgba(0, 0, 0, 0.14); flex: 0 0 auto;',
+      '}',
+      '.wbm-tab {',
+      '  appearance: none; border: 1px solid transparent; border-radius: 6px;',
+      '  background: transparent; color: var(--wbm-muted); font: inherit; font-size: 12.5px; font-weight: 500;',
+      '  padding: 6px 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;',
+      '  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;',
+      '}',
+      '.wbm-tab:hover { background: rgba(255, 248, 235, 0.05); color: var(--wbm-text); }',
+      '.wbm-tab.is-active {',
+      '  background: var(--wbm-gold-dim); border-color: rgba(201, 162, 94, 0.34); color: var(--wbm-gold-bright);',
+      '}',
+      '.wbm-tab-count {',
+      '  font-size: 11px; padding: 0 5px; border-radius: 999px;',
+      '  background: rgba(255, 248, 235, 0.06); color: var(--wbm-muted); font-variant-numeric: tabular-nums;',
+      '}',
+      '.wbm-tab.is-active .wbm-tab-count { background: rgba(201, 162, 94, 0.22); color: var(--wbm-gold-bright); }',
+      '#wbm_overlay { grid-template-rows: auto auto minmax(0, 1fr) auto; }',
+      '.wbm-preset-item.is-active-profile {',
+      '  border-color: rgba(201, 162, 94, 0.42);',
+      '  background: linear-gradient(90deg, rgba(201, 162, 94, 0.08) 0%, var(--wbm-bg-card) 45%);',
+      '}',
+      '.wbm-preset-item.is-active-profile::before { background: var(--wbm-gold-bright); top: 5px; bottom: 5px; }',
+      '.wbm-preset-name-row { display: flex; align-items: center; gap: 7px; min-width: 0; }',
+      '.wbm-active-pill {',
+      '  flex: 0 0 auto; font-size: 10.5px; font-weight: 600; padding: 1px 6px; border-radius: 999px;',
+      '  background: rgba(201, 162, 94, 0.2); border: 1px solid rgba(201, 162, 94, 0.42); color: var(--wbm-gold-bright);',
+      '}',
+      '.wbm-badge.is-conn {',
+      '  background: rgba(130, 170, 220, 0.08); border-color: rgba(130, 170, 220, 0.22); color: #b8cde8;',
+      '  max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;',
+      '}',
+      '.wbm-badge.is-faint { color: var(--wbm-faint); border-style: dashed; }',
+      '.wbm-radio-group { display: flex; flex-direction: column; gap: 7px; margin-top: 8px; }',
+      '.wbm-radio-card {',
+      '  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;',
+      '  border: 1px solid var(--wbm-line); border-radius: 6px; background: rgba(255, 248, 235, 0.02);',
+      '  cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;',
+      '}',
+      '.wbm-radio-card:hover { border-color: var(--wbm-line-strong); background: rgba(255, 248, 235, 0.04); }',
+      '.wbm-radio-card input[type="radio"] { margin-top: 3px; accent-color: var(--wbm-gold); cursor: pointer; }',
+      '.wbm-radio-card-body { flex: 1; min-width: 0; }',
+      '.wbm-radio-card-title { font-size: 12.5px; font-weight: 500; color: var(--wbm-text); }',
+      '.wbm-radio-card-desc { font-size: 11.5px; color: var(--wbm-faint); margin-top: 2px; line-height: 1.45; }',
+      '.wbm-divider { height: 1px; background: var(--wbm-line); margin: 12px 0; }',
       '@media (max-width: 680px) {',
       '  .wbm-header { padding: 11px 12px; }',
+      '  .wbm-tabs { padding: 7px 12px; }',
       '  .wbm-brand p { display: none; }',
       '  .wbm-input, .wbm-textarea { font-size: 16px; }',
       '  .wbm-dialog-mask { padding: 0; align-items: flex-end; }',
@@ -261,7 +310,7 @@
 })();
 
 /* 世界书管理器 for SillyTavern + 酒馆助手 (JS-Slash-Runner)
- * 功能：全局世界书预设。
+ * 功能：全局世界书预设 + API 连接配置快照（复用 SillyTavern API 连接配置并绑定世界书）。
  */
 (async function () {
   'use strict';
@@ -278,16 +327,16 @@
     eventOn(getButtonEvent(buttonName), openFn);
     replaceScriptInfo(
       [
-        '版本: 1.7.1',
+        '版本: 1.8.0',
         '类型: 酒馆助手脚本',
         '入口: 点击“' + buttonName + '”。',
-        '功能: 全局世界书预设。',
+        '功能: 全局世界书预设 + API 连接配置与世界书绑定快照。',
       ].join('\n'),
     );
   }
 
   const WBM = {
-    version: '1.7.1',
+    version: '1.8.0',
     name: '世界书管理器',
     /** 旧版本地存储键，仅作迁移与本机回退使用 */
     storageKey: 'wbm.settings.v1',
@@ -410,6 +459,15 @@
     return {
       /** 全局世界书预设：{id,name,global:[],entryStates:{book:{uid:enabled}},recordEntries} */
       worldbookPresets: [],
+      /**
+       * 连接配置对应的世界书绑定：{ [profileId]: { global:[], entryStates:{}, recordEntries, updatedAt } }
+       * 连接配置本体完全复用 SillyTavern extensionSettings.connectionManager.profiles。
+       */
+      connectionBindings: {},
+      /** 连接配置在管理器中的显示排序（profileId 数组） */
+      connectionProfileOrder: [],
+      /** 上次选中的标签页：'connections' | 'worldbooks' */
+      activeTab: 'connections',
     };
   }
 
@@ -421,7 +479,7 @@
   // ---------------------------------------------------------------------------
 
   /** 用于区分「从未写入」与「被清空」的偏好字段。 */
-  const PREF_STORAGE_KEYS = ['worldbookPresets'];
+  const PREF_STORAGE_KEYS = ['worldbookPresets', 'connectionBindings', 'connectionProfileOrder'];
 
   function looksLikePreferences(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -457,6 +515,14 @@
     return {
       ...defaults,
       worldbookPresets: Array.isArray(stored.worldbookPresets) ? stored.worldbookPresets : defaults.worldbookPresets,
+      connectionBindings:
+        stored.connectionBindings && typeof stored.connectionBindings === 'object' && !Array.isArray(stored.connectionBindings)
+          ? stored.connectionBindings
+          : defaults.connectionBindings,
+      connectionProfileOrder: Array.isArray(stored.connectionProfileOrder)
+        ? stored.connectionProfileOrder
+        : defaults.connectionProfileOrder,
+      activeTab: stored.activeTab === 'worldbooks' ? 'worldbooks' : 'connections',
     };
   }
 
@@ -487,6 +553,8 @@
     preferences: loadPreferences(),
     /** 操作中的计数，用于防止重复点击 */
     busy: false,
+    /** 操作中状态文案 */
+    busyText: '',
   };
 
   /** 每个世界书一把操作锁，避免并发写覆盖 */
@@ -863,6 +931,48 @@
     await openWorldbookPresetDialog(preset);
   }
 
+  /**
+   * 应用一组世界书快照（全局世界书列表 + 可选条目开关/触发模式）。
+   * 返回 { changedEntries, missing }。
+   */
+  async function applyWorldbookSnapshot(snapshot) {
+    const global = safeArray(snapshot.global).filter(name => state.names.includes(name));
+    const missing = safeArray(snapshot.global).filter(name => !state.names.includes(name));
+    await setGlobalBindings(global);
+    let changedEntries = 0;
+    if (snapshot.recordEntries && snapshot.entryStates && typeof snapshot.entryStates === 'object') {
+      for (const [book, stateMap] of Object.entries(snapshot.entryStates)) {
+        if (!state.names.includes(book) || !stateMap || typeof stateMap !== 'object') continue;
+        const entries = await getWorldbook(book);
+        let bookChanged = 0;
+        const nextEntries = entries.map(entry => {
+          const uid = getEntryUid(entry);
+          if (uid === null || !Object.prototype.hasOwnProperty.call(stateMap, uid)) return entry;
+          const saved = parseSavedEntryState(stateMap[uid]);
+          let changed = false;
+          let nextEntry = entry;
+          if (typeof saved.enabled === 'boolean' && entryEnabled(entry) !== saved.enabled) {
+            nextEntry = { ...nextEntry, enabled: saved.enabled };
+            changed = true;
+          }
+          if (saved.strategy && entryStrategyType(entry) !== saved.strategy) {
+            nextEntry = {
+              ...nextEntry,
+              strategy: { ...(nextEntry.strategy || {}), type: saved.strategy },
+            };
+            changed = true;
+          }
+          if (changed) bookChanged++;
+          return nextEntry;
+        });
+        if (bookChanged === 0) continue;
+        changedEntries += bookChanged;
+        await saveWorldbookEntriesSafe(book, nextEntries);
+      }
+    }
+    return { changedEntries, missing };
+  }
+
   async function applyWorldbookPreset(presetId) {
     const preset = (state.preferences.worldbookPresets || []).find(item => item.id === presetId);
     if (!preset) return;
@@ -871,44 +981,12 @@
     } catch (error) {
       console.warn('[世界书管理器] 刷新世界书列表失败', error);
     }
-    const global = safeArray(preset.global).filter(name => state.names.includes(name));
-    const missing = safeArray(preset.global).filter(name => !state.names.includes(name));
 
     state.busy = true;
+    state.busyText = '正在应用世界书预设…';
     updateFooterStatus();
     try {
-      await setGlobalBindings(global);
-      let changedEntries = 0;
-      if (preset.recordEntries && preset.entryStates && typeof preset.entryStates === 'object') {
-        for (const [book, stateMap] of Object.entries(preset.entryStates)) {
-          if (!state.names.includes(book) || !stateMap || typeof stateMap !== 'object') continue;
-          const entries = await getWorldbook(book);
-          let bookChanged = 0;
-          const nextEntries = entries.map(entry => {
-            const uid = getEntryUid(entry);
-            if (uid === null || !Object.prototype.hasOwnProperty.call(stateMap, uid)) return entry;
-            const saved = parseSavedEntryState(stateMap[uid]);
-            let changed = false;
-            let nextEntry = entry;
-            if (typeof saved.enabled === 'boolean' && entryEnabled(entry) !== saved.enabled) {
-              nextEntry = { ...nextEntry, enabled: saved.enabled };
-              changed = true;
-            }
-            if (saved.strategy && entryStrategyType(entry) !== saved.strategy) {
-              nextEntry = {
-                ...nextEntry,
-                strategy: { ...(nextEntry.strategy || {}), type: saved.strategy },
-              };
-              changed = true;
-            }
-            if (changed) bookChanged++;
-            return nextEntry;
-          });
-          if (bookChanged === 0) continue;
-          changedEntries += bookChanged;
-          await saveWorldbookEntriesSafe(book, nextEntries);
-        }
-      }
+      const { changedEntries, missing } = await applyWorldbookSnapshot(preset);
       await refreshWorldbookNames();
       renderAll();
       const extra = missing.length ? `；${missing.length} 本已不存在` : '';
@@ -917,6 +995,7 @@
       notify(formatError(error), 'error');
     } finally {
       state.busy = false;
+      state.busyText = '';
       updateFooterStatus();
     }
   }
@@ -950,6 +1029,506 @@
   }
 
   // ---------------------------------------------------------------------------
+  // API 连接配置快照（完全复用 SillyTavern Connection Manager + 世界书绑定）
+  // ---------------------------------------------------------------------------
+
+  const CONNECTION_NONE = '<None>';
+
+  function getConnectionManagerSettings() {
+    const cm = SillyTavern.extensionSettings?.connectionManager;
+    if (!cm || !Array.isArray(cm.profiles)) return null;
+    return cm;
+  }
+
+  function isConnectionManagerAvailable() {
+    const disabled = SillyTavern.extensionSettings?.disabledExtensions;
+    if (Array.isArray(disabled) && disabled.includes('connection-manager')) return false;
+    const cm = getConnectionManagerSettings();
+    const commands = SillyTavern.SlashCommandParser?.commands;
+    return !!(cm && commands && commands['profile'] && commands['profile-create'] && commands['profile-update']);
+  }
+
+  function getConnectionProfilesOrdered() {
+    const cm = getConnectionManagerSettings();
+    if (!cm) return [];
+    const order = safeArray(state.preferences.connectionProfileOrder);
+    const byId = new Map(cm.profiles.map(p => [p.id, p]));
+    const ordered = [];
+    for (const id of order) {
+      const p = byId.get(id);
+      if (p) {
+        ordered.push(p);
+        byId.delete(id);
+      }
+    }
+    const rest = Array.from(byId.values()).sort((a, b) => text(a.name).localeCompare(text(b.name), 'zh-Hans-CN'));
+    return ordered.concat(rest);
+  }
+
+  function getConnectionProfileById(profileId) {
+    const cm = getConnectionManagerSettings();
+    if (!cm) return null;
+    return cm.profiles.find(p => p.id === profileId) || null;
+  }
+
+  function getConnectionBinding(profileId) {
+    const bindings = state.preferences.connectionBindings;
+    if (!bindings || typeof bindings !== 'object') return null;
+    return bindings[profileId] || null;
+  }
+
+  function setConnectionBinding(profileId, binding) {
+    if (!state.preferences.connectionBindings || typeof state.preferences.connectionBindings !== 'object') {
+      state.preferences.connectionBindings = {};
+    }
+    if (binding) {
+      state.preferences.connectionBindings[profileId] = binding;
+    } else {
+      delete state.preferences.connectionBindings[profileId];
+    }
+  }
+
+  /**
+   * 同步 SillyTavern 原生「API 连接配置」下拉框和按钮禁用状态（不触发 change 重新应用）。
+   */
+  function syncNativeConnectionDropdown() {
+    const cm = getConnectionManagerSettings();
+    if (!cm) return;
+    const selectEl = UI_DOCUMENT.getElementById('connection_profiles');
+    if (selectEl) {
+      selectEl.innerHTML = '';
+      const noneOption = UI_DOCUMENT.createElement('option');
+      noneOption.value = '';
+      noneOption.textContent = CONNECTION_NONE;
+      noneOption.selected = !cm.selectedProfile;
+      selectEl.appendChild(noneOption);
+
+      const sorted = cm.profiles.slice().sort((a, b) => text(a.name).localeCompare(text(b.name)));
+      for (const profile of sorted) {
+        const option = UI_DOCUMENT.createElement('option');
+        option.value = profile.id;
+        option.textContent = profile.name;
+        option.selected = profile.id === cm.selectedProfile;
+        selectEl.appendChild(option);
+      }
+    }
+    const hasSelected = !!cm.selectedProfile;
+    for (const id of ['update_connection_profile', 'reload_connection_profile', 'delete_connection_profile']) {
+      const btn = UI_DOCUMENT.getElementById(id);
+      if (btn) btn.classList.toggle('disabled', !hasSelected);
+    }
+  }
+
+  function describeConnectionBadges(profile) {
+    const badges = [];
+    const modeLabel = profile.mode === 'cc' ? 'Chat' : profile.mode === 'tc' ? 'Text' : '';
+    const apiModel = [profile.api, profile.model].filter(Boolean).join(' / ');
+    if (apiModel) {
+      badges.push(`<span class="wbm-badge is-conn" title="${escapeHtml(apiModel)}">${escapeHtml(apiModel)}</span>`);
+    } else if (modeLabel) {
+      badges.push(`<span class="wbm-badge is-conn">${escapeHtml(modeLabel)}</span>`);
+    }
+    if (profile.preset) {
+      badges.push(`<span class="wbm-badge is-conn" title="预设：${escapeHtml(profile.preset)}">预设 · ${escapeHtml(profile.preset)}</span>`);
+    }
+    const binding = getConnectionBinding(profile.id);
+    if (binding) {
+      const globalCount = safeArray(binding.global).length;
+      const stateBooks = binding.entryStates && typeof binding.entryStates === 'object' ? Object.keys(binding.entryStates).length : 0;
+      badges.push(`<span class="wbm-badge is-gold">全局 ${globalCount} 本</span>`);
+      badges.push(
+        binding.recordEntries
+          ? `<span class="wbm-badge">含条目状态 · ${stateBooks} 本</span>`
+          : `<span class="wbm-badge">仅切换世界书</span>`,
+      );
+    } else {
+      badges.push(`<span class="wbm-badge is-faint">未绑定世界书</span>`);
+    }
+    return badges.join('');
+  }
+
+  function makeUniqueProfileName(baseName, excludeId = null) {
+    const cm = getConnectionManagerSettings();
+    const taken = new Set(
+      (cm ? cm.profiles : [])
+        .filter(p => p.id !== excludeId)
+        .map(p => text(p.name)),
+    );
+    const cleaned = text(baseName).trim() || `连接快照 ${new Date().toLocaleDateString()}`;
+    if (!taken.has(cleaned) && cleaned !== CONNECTION_NONE) return cleaned;
+    let index = 2;
+    while (taken.has(`${cleaned} (${index})`)) index++;
+    return `${cleaned} (${index})`;
+  }
+
+  async function openConnectionSnapshotDialog(existingProfile = null) {
+    if (!isConnectionManagerAvailable()) {
+      notify('未检测到 SillyTavern「API 连接配置 (Connection Manager)」扩展，请先启用该内置扩展。', 'error');
+      return null;
+    }
+    const isUpdate = !!existingProfile;
+    try {
+      await refreshWorldbookNames();
+    } catch (error) {
+      console.warn('[世界书管理器] 刷新世界书列表失败', error);
+    }
+
+    const cm = getConnectionManagerSettings();
+    const currentGlobal = Array.from(state.globalNames).filter(name => state.names.includes(name));
+    const existingBinding = isUpdate ? getConnectionBinding(existingProfile.id) : null;
+
+    const nameKey = uniqueId('cp_name');
+    const updateConnKey = uniqueId('cp_upd_conn');
+    const wbModeName = uniqueId('cp_wb_mode');
+    const recordKey = uniqueId('cp_record');
+
+    const defaultName = isUpdate
+      ? existingProfile.name
+      : makeUniqueProfileName(`连接快照 ${new Date().toLocaleDateString()}`);
+    const defaultWbMode = isUpdate ? (existingBinding ? 'current' : 'current') : 'current';
+    const defaultRecord = existingBinding ? existingBinding.recordEntries !== false : true;
+
+    const currentGlobalSummary = currentGlobal.length
+      ? `${currentGlobal.length} 本：${escapeHtml(currentGlobal.join('、'))}`
+      : '当前没有全局启用的世界书';
+    const boundGlobalSummary = existingBinding
+      ? safeArray(existingBinding.global).length
+        ? `${safeArray(existingBinding.global).length} 本：${escapeHtml(safeArray(existingBinding.global).join('、'))}`
+        : '已绑定空列表（应用时清空全局世界书）'
+      : '';
+
+    return new Promise(resolve => {
+      let settled = false;
+      const done = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+
+      const dialog = createDialog({
+        title: isUpdate ? `更新连接快照：${existingProfile.name}` : '保存当前连接与世界书快照',
+        body: `
+          <div class="wbm-field">
+            <label for="${nameKey}">配置名称（与 SillyTavern API 连接配置同步）</label>
+            <input type="text" class="wbm-input" id="${nameKey}" value="${escapeHtml(defaultName)}" placeholder="例如：Claude 主线、DeepSeek 日常" />
+          </div>
+          ${
+            isUpdate
+              ? `
+                <label class="wbm-check" style="margin-top:11px">
+                  <input type="checkbox" id="${updateConnKey}" checked />
+                  用当前酒馆的 API / 模型 / 预设等连接设置更新此配置
+                </label>
+                <div class="wbm-help" style="margin-left:23px;margin-top:2px">
+                  取消勾选则保留原有 API 连接参数，仅修改名称或世界书绑定。
+                </div>
+              `
+              : `
+                <div class="wbm-help" style="margin-top:8px">
+                  将把当前酒馆的 API 连接设置直接保存到 SillyTavern「API 连接配置」中。
+                </div>
+              `
+          }
+          <div class="wbm-divider"></div>
+          <div class="wbm-field">
+            <label>全局世界书绑定</label>
+            <div class="wbm-radio-group">
+              <label class="wbm-radio-card">
+                <input type="radio" name="${wbModeName}" value="current" ${defaultWbMode === 'current' ? 'checked' : ''} />
+                <div class="wbm-radio-card-body">
+                  <div class="wbm-radio-card-title">${isUpdate ? '绑定/更新为当前全局世界书' : '同时绑定当前全局世界书'}</div>
+                  <div class="wbm-radio-card-desc">${currentGlobalSummary}</div>
+                </div>
+              </label>
+              ${
+                existingBinding
+                  ? `
+                    <label class="wbm-radio-card">
+                      <input type="radio" name="${wbModeName}" value="keep" />
+                      <div class="wbm-radio-card-body">
+                        <div class="wbm-radio-card-title">保持已绑定的世界书不变</div>
+                        <div class="wbm-radio-card-desc">${boundGlobalSummary}</div>
+                      </div>
+                    </label>
+                  `
+                  : ''
+              }
+              <label class="wbm-radio-card">
+                <input type="radio" name="${wbModeName}" value="none" />
+                <div class="wbm-radio-card-body">
+                  <div class="wbm-radio-card-title">不绑定世界书</div>
+                  <div class="wbm-radio-card-desc">应用此配置时只切换 API 连接，不改动全局世界书。</div>
+                </div>
+              </label>
+            </div>
+          </div>
+          <div id="${recordKey}_wrap" style="margin-top:10px">
+            <label class="wbm-check">
+              <input type="checkbox" id="${recordKey}" ${defaultRecord ? 'checked' : ''} />
+              记录并恢复每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）
+            </label>
+          </div>`,
+        buttons: [
+          { text: '取消', className: 'wbm-btn-ghost', onClick: () => done(null) },
+          {
+            text: isUpdate ? '保存更新' : '保存快照',
+            className: 'wbm-btn is-primary',
+            onClick: async api => {
+              const name = text(api.$body.find(`#${nameKey}`).val()).trim();
+              if (!name || name === CONNECTION_NONE) {
+                notify('配置名称不能为空且不能为 <None>', 'warning');
+                return false;
+              }
+              const duplicate = cm.profiles.some(
+                p => p.name === name && (!isUpdate || p.id !== existingProfile.id),
+              );
+              if (duplicate) {
+                notify(`已存在同名的 API 连接配置：${name}`, 'warning');
+                return false;
+              }
+
+              const wbMode = text(api.$body.find(`input[name="${wbModeName}"]:checked`).val()) || 'current';
+              const recordEntries = api.$body.find(`#${recordKey}`).prop('checked');
+
+              api.setBusy(true);
+              try {
+                let targetProfile = existingProfile;
+
+                if (!isUpdate) {
+                  const beforeIds = new Set(cm.profiles.map(p => p.id));
+                  const createdName = await SillyTavern.SlashCommandParser.commands['profile-create'].callback({}, name);
+                  if (!createdName) {
+                    return false;
+                  }
+                  targetProfile =
+                    cm.profiles.find(p => !beforeIds.has(p.id)) ||
+                    cm.profiles.find(p => p.id === cm.selectedProfile) ||
+                    cm.profiles.find(p => p.name === createdName);
+                  if (!targetProfile) {
+                    throw new Error('创建 API 连接配置后未找到对应配置项');
+                  }
+                } else {
+                  const shouldUpdateConn = api.$body.find(`#${updateConnKey}`).prop('checked');
+                  const oldProfile = clone(targetProfile);
+                  let changedProfile = false;
+
+                  if (shouldUpdateConn) {
+                    cm.selectedProfile = targetProfile.id;
+                    await SillyTavern.SlashCommandParser.commands['profile-update'].callback({}, '');
+                    syncNativeConnectionDropdown();
+                  }
+
+                  if (targetProfile.name !== name) {
+                    targetProfile.name = name;
+                    changedProfile = true;
+                  }
+
+                  if (changedProfile) {
+                    SillyTavern.saveSettingsDebounced();
+                    syncNativeConnectionDropdown();
+                    await SillyTavern.eventSource.emit(
+                      SillyTavern.eventTypes.CONNECTION_PROFILE_UPDATED,
+                      oldProfile,
+                      targetProfile,
+                    );
+                  }
+                }
+
+                if (wbMode === 'current') {
+                  const entryStates = recordEntries ? await collectWorldbookEntryStates(currentGlobal) : {};
+                  setConnectionBinding(targetProfile.id, {
+                    global: currentGlobal.slice(),
+                    entryStates,
+                    recordEntries,
+                    updatedAt: Date.now(),
+                  });
+                } else if (wbMode === 'none') {
+                  setConnectionBinding(targetProfile.id, null);
+                }
+
+                savePreferences();
+                renderAll();
+                notify(`${isUpdate ? '已更新' : '已保存'}连接快照：${targetProfile.name}`, 'success');
+                done(targetProfile);
+              } finally {
+                api.setBusy(false);
+              }
+            },
+          },
+        ],
+        onOpen(api) {
+          const updateRecordVisibility = () => {
+            const mode = text(api.$body.find(`input[name="${wbModeName}"]:checked`).val());
+            api.$body.find(`#${recordKey}_wrap`).toggleClass('wbm-hidden', mode !== 'current');
+          };
+          api.$body.find(`input[name="${wbModeName}"]`).on('change', updateRecordVisibility);
+          updateRecordVisibility();
+          setTimeout(() => {
+            const $input = api.$body.find(`#${nameKey}`);
+            $input.trigger('focus');
+            $input.trigger('select');
+          }, 30);
+        },
+      });
+      dialog.onClose = () => done(null);
+    });
+  }
+
+  async function saveConnectionSnapshotFromCurrent() {
+    await openConnectionSnapshotDialog(null);
+  }
+
+  async function updateConnectionSnapshot(profileId) {
+    const profile = getConnectionProfileById(profileId);
+    if (!profile) return;
+    await openConnectionSnapshotDialog(profile);
+  }
+
+  async function applyConnectionSnapshot(profileId) {
+    if (!isConnectionManagerAvailable()) {
+      notify('未检测到 SillyTavern「API 连接配置 (Connection Manager)」扩展。', 'error');
+      return;
+    }
+    const profile = getConnectionProfileById(profileId);
+    if (!profile) return;
+
+    state.busy = true;
+    state.busyText = `正在切换连接配置：${profile.name}…`;
+    updateFooterStatus();
+    try {
+      await SillyTavern.SlashCommandParser.commands['profile'].callback(
+        { await: 'true', timeout: '2000' },
+        profile.name,
+      );
+
+      const binding = getConnectionBinding(profile.id);
+      if (binding) {
+        state.busyText = '正在应用绑定的全局世界书…';
+        updateFooterStatus();
+        try {
+          await refreshWorldbookNames();
+        } catch (error) {
+          console.warn('[世界书管理器] 刷新世界书列表失败', error);
+        }
+        const { changedEntries, missing } = await applyWorldbookSnapshot(binding);
+        await refreshWorldbookNames();
+        renderAll();
+        const extra = missing.length ? `；${missing.length} 本世界书已不存在` : '';
+        notify(
+          `已切换连接配置「${profile.name}」并应用世界书${binding.recordEntries ? `（更新 ${changedEntries} 条目状态）` : ''}${extra}`,
+          'success',
+        );
+      } else {
+        renderAll();
+        notify(`已切换连接配置：${profile.name}`, 'success');
+      }
+    } catch (error) {
+      notify(`切换失败：${formatError(error)}`, 'error');
+    } finally {
+      state.busy = false;
+      state.busyText = '';
+      updateFooterStatus();
+    }
+  }
+
+  async function renameConnectionProfile(profileId, nextName) {
+    const cm = getConnectionManagerSettings();
+    if (!cm) return false;
+    const profile = cm.profiles.find(p => p.id === profileId);
+    if (!profile) return false;
+    const cleaned = text(nextName).trim();
+    if (!cleaned || cleaned === CONNECTION_NONE) {
+      notify('配置名称不能为空且不能为 <None>', 'warning');
+      return false;
+    }
+    if (cleaned === profile.name) return false;
+    if (cm.profiles.some(p => p.id !== profileId && p.name === cleaned)) {
+      notify(`已存在同名的 API 连接配置：${cleaned}`, 'warning');
+      return false;
+    }
+    const oldProfile = clone(profile);
+    profile.name = cleaned;
+    SillyTavern.saveSettingsDebounced();
+    syncNativeConnectionDropdown();
+    await SillyTavern.eventSource.emit(SillyTavern.eventTypes.CONNECTION_PROFILE_UPDATED, oldProfile, profile);
+    renderAll();
+    notify(`已重命名为：${cleaned}`, 'success');
+    return true;
+  }
+
+  async function duplicateConnectionProfile(profileId) {
+    const cm = getConnectionManagerSettings();
+    if (!cm) return;
+    const profile = cm.profiles.find(p => p.id === profileId);
+    if (!profile) return;
+    const suggested = makeUniqueProfileName(`${profile.name} 副本`);
+    const name = await inputDialog('复制连接快照', '新配置名称（将同步保存到 API 连接配置）', suggested, { okText: '复制' });
+    if (!name) return;
+    if (name === CONNECTION_NONE || cm.profiles.some(p => p.name === name)) {
+      notify('配置名称无效或与现有配置重复', 'warning');
+      return;
+    }
+    const newId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : uniqueId('cp');
+    const cloned = { ...clone(profile), id: newId, name };
+    cm.profiles.push(cloned);
+    SillyTavern.saveSettingsDebounced();
+    syncNativeConnectionDropdown();
+
+    const binding = getConnectionBinding(profile.id);
+    if (binding) {
+      setConnectionBinding(newId, { ...clone(binding), updatedAt: Date.now() });
+    }
+    const order = getConnectionProfilesOrdered().map(p => p.id);
+    const idx = order.indexOf(profile.id);
+    const cleanOrder = order.filter(id => id !== newId);
+    if (idx !== -1) cleanOrder.splice(idx + 1, 0, newId);
+    else cleanOrder.push(newId);
+    state.preferences.connectionProfileOrder = cleanOrder;
+    savePreferences();
+
+    await SillyTavern.eventSource.emit(SillyTavern.eventTypes.CONNECTION_PROFILE_CREATED, cloned);
+    renderAll();
+    notify(`已复制连接快照：${name}`, 'success');
+  }
+
+  async function deleteConnectionProfile(profileId) {
+    const cm = getConnectionManagerSettings();
+    if (!cm) return;
+    const index = cm.profiles.findIndex(p => p.id === profileId);
+    if (index === -1) return;
+    const profile = cm.profiles[index];
+    const hasBinding = !!getConnectionBinding(profile.id);
+    const msg =
+      `确定删除 API 连接配置「${profile.name}」吗？\n\n` +
+      `此操作会同步从 SillyTavern 的「API 连接配置」中删除该配置` +
+      (hasBinding ? '，并清除它绑定的世界书快照。' : '。');
+    const ok = await confirmDialog('删除连接配置', msg, { okText: '删除', danger: true });
+    if (!ok) return;
+
+    const wasSelected = cm.selectedProfile === profile.id;
+    cm.profiles.splice(index, 1);
+    if (wasSelected) cm.selectedProfile = null;
+    SillyTavern.saveSettingsDebounced();
+    syncNativeConnectionDropdown();
+
+    setConnectionBinding(profile.id, null);
+    state.preferences.connectionProfileOrder = safeArray(state.preferences.connectionProfileOrder).filter(
+      id => id !== profile.id,
+    );
+    savePreferences();
+
+    await SillyTavern.eventSource.emit(SillyTavern.eventTypes.CONNECTION_PROFILE_DELETED, profile);
+    if (wasSelected) {
+      await SillyTavern.eventSource.emit(SillyTavern.eventTypes.CONNECTION_PROFILE_LOADED, CONNECTION_NONE);
+    }
+    renderAll();
+    notify(`已删除连接配置：${profile.name}`, 'success');
+  }
+
+  // ---------------------------------------------------------------------------
   // 预设备份：导出 / 导入
   // ---------------------------------------------------------------------------
 
@@ -958,34 +1537,44 @@
   function collectPresetBackup() {
     return {
       type: PRESET_BACKUP_TYPE,
-      version: 1,
+      version: 2,
       script: WBM.name,
       exportedAt: new Date().toISOString(),
       worldbookPresets: clone(state.preferences.worldbookPresets || []),
+      connectionBindings: clone(state.preferences.connectionBindings || {}),
+      connectionProfileOrder: clone(state.preferences.connectionProfileOrder || []),
     };
   }
 
   function exportPresets() {
     try {
       const backup = collectPresetBackup();
+      const bindingCount = Object.keys(backup.connectionBindings).length;
       downloadFile(`世界书预设备份-${makeTimestamp()}.json`, JSON.stringify(backup, null, 2));
-      notify(`已导出：世界书预设 ${backup.worldbookPresets.length} 个`, 'success');
+      notify(`已导出：世界书预设 ${backup.worldbookPresets.length} 个、连接世界书绑定 ${bindingCount} 项`, 'success');
     } catch (error) {
       notify(formatError(error), 'error');
     }
   }
 
-  /** 把导入文件规整成 {worldbookPresets}，非法时抛错。 */
+  /** 把导入文件规整成 {worldbookPresets, connectionBindings, connectionProfileOrder}，非法时抛错。 */
   function normalisePresetBackup(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error('文件内容不是有效的预设备份');
     }
     const ensureId = item => (item && typeof item === 'object' ? { ...item, id: item.id || uniqueId('imported') } : null);
     const worldbookPresets = (Array.isArray(raw.worldbookPresets) ? raw.worldbookPresets : []).map(ensureId).filter(Boolean);
-    if (!worldbookPresets.length) {
-      throw new Error('文件里没有可导入的预设');
+    const connectionBindings =
+      raw.connectionBindings && typeof raw.connectionBindings === 'object' && !Array.isArray(raw.connectionBindings)
+        ? clone(raw.connectionBindings)
+        : {};
+    const connectionProfileOrder = Array.isArray(raw.connectionProfileOrder)
+      ? raw.connectionProfileOrder.filter(id => typeof id === 'string')
+      : [];
+    if (!worldbookPresets.length && !Object.keys(connectionBindings).length) {
+      throw new Error('文件里没有可导入的预设或连接绑定');
     }
-    return { worldbookPresets };
+    return { worldbookPresets, connectionBindings, connectionProfileOrder };
   }
 
   function mergePresets(current, incoming) {
@@ -1039,21 +1628,36 @@
 
     const currentWb = state.preferences.worldbookPresets || [];
     const wbNew = backup.worldbookPresets.filter(item => !currentWb.some(existing => existing.id === item.id)).length;
+    const bindingCount = Object.keys(backup.connectionBindings).length;
     const summary =
-      `文件包含：世界书预设 ${backup.worldbookPresets.length} 个。\n\n` +
-      `合并导入：保留现有预设，按 id 覆盖同名项（新增 ${wbNew} 个）。\n` +
-      `覆盖导入：清空当前预设库，只保留文件内容。`;
+      `文件包含：世界书预设 ${backup.worldbookPresets.length} 个` +
+      (bindingCount ? `，连接世界书绑定 ${bindingCount} 项` : '') +
+      `。\n\n` +
+      `合并导入：保留现有预设与绑定，按 id 覆盖同名项（新增世界书预设 ${wbNew} 个）。\n` +
+      `覆盖导入：清空当前世界书预设与绑定，只保留文件内容。\n` +
+      `（注：API 连接配置本体由 SillyTavern 自行存储，不受此导入影响。）`;
     const mode = await askImportMode(summary);
     if (mode === 'cancel') return;
 
     if (mode === 'replace') {
       state.preferences.worldbookPresets = backup.worldbookPresets;
+      state.preferences.connectionBindings = backup.connectionBindings;
+      if (backup.connectionProfileOrder.length) {
+        state.preferences.connectionProfileOrder = backup.connectionProfileOrder;
+      }
     } else {
       state.preferences.worldbookPresets = mergePresets(currentWb, backup.worldbookPresets);
+      state.preferences.connectionBindings = {
+        ...(state.preferences.connectionBindings || {}),
+        ...backup.connectionBindings,
+      };
     }
     savePreferences();
-    renderPresets();
-    notify(`导入完成：世界书预设 ${state.preferences.worldbookPresets.length} 个`, 'success');
+    renderAll();
+    notify(
+      `导入完成：世界书预设 ${state.preferences.worldbookPresets.length} 个、连接绑定 ${Object.keys(state.preferences.connectionBindings || {}).length} 项`,
+      'success',
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1224,13 +1828,39 @@
         </div>
       </header>
 
+        <div class="wbm-tabs" role="tablist">
+          <button type="button" class="wbm-tab" data-wbm-tab="connections" role="tab">
+            <i class="fa-solid fa-plug"></i>
+            <span>连接快照</span>
+            <span class="wbm-tab-count" id="wbm_tab_count_connections">0</span>
+          </button>
+          <button type="button" class="wbm-tab" data-wbm-tab="worldbooks" role="tab">
+            <i class="fa-solid fa-book-bookmark"></i>
+            <span>全局世界书</span>
+            <span class="wbm-tab-count" id="wbm_tab_count_worldbooks">0</span>
+          </button>
+        </div>
+
         <div class="wbm-right-panels">
-          <section id="wbm_panel_presets">
+          <section id="wbm_panel_connections">
+            <div class="wbm-section-head">
+              <div>
+                <h3 class="wbm-section-title">API 连接配置与世界书快照</h3>
+                <div class="wbm-section-hint">
+                  完全复用 SillyTavern「API 连接配置」中的预设，并可为每个配置绑定全局世界书组合（及条目开关/触发模式），一键同步切换。
+                </div>
+              </div>
+              <button type="button" class="wbm-btn is-primary" id="wbm_cp_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
+            </div>
+            <div class="wbm-preset-list" id="wbm_connection_preset_list"></div>
+          </section>
+
+          <section id="wbm_panel_presets" class="wbm-hidden">
             <div class="wbm-section-head">
               <div>
                 <h3 class="wbm-section-title">全局世界书预设</h3>
                 <div class="wbm-section-hint">
-                  快速切换全局启用的世界书组合；可选记录每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）。
+                  仅快速切换全局启用的世界书组合，不改动 API 连接配置；可选记录每本世界书内条目的开关与触发模式（蓝/绿灯、向量化）。
                 </div>
               </div>
               <button type="button" class="wbm-btn is-primary" id="wbm_wbp_save"><i class="fa-solid fa-plus"></i> 保存当前</button>
@@ -1263,10 +1893,19 @@
       }, 150),
     );
 
+    setupPresetListInteractions($overlay.find('#wbm_connection_preset_list'), 'connections');
     setupPresetListInteractions($overlay.find('#wbm_worldbook_preset_list'), 'worldbookPresets');
 
     $overlay.find('.wbm-header-actions').on('pointerdown', event => event.stopPropagation());
+    $overlay.find('[data-wbm-tab]').on('click', function () {
+      const tab = $(this).attr('data-wbm-tab');
+      if (tab !== 'connections' && tab !== 'worldbooks') return;
+      state.preferences.activeTab = tab;
+      savePreferences();
+      renderTabs();
+    });
     $overlay.find('#wbm_close').on('click', closeManager);
+    $overlay.find('#wbm_cp_save').on('click', saveConnectionSnapshotFromCurrent);
     $overlay.find('#wbm_wbp_save').on('click', saveWorldbookPresetFromCurrent);
     $overlay.find('#wbm_export_presets').on('click', exportPresets);
     $overlay.find('#wbm_import_presets').on('click', () => $overlay.find('#wbm_import_file').trigger('click'));
@@ -1285,20 +1924,99 @@
     if (!state.domReady || !state.opened) return;
     if (!state.$overlay || !UI_DOCUMENT.body.contains(state.$overlay.get(0))) return;
     renderStats();
+    renderTabs();
+    renderConnectionPresets();
     renderPresets();
     updateFooterStatus();
+  }
+
+  function renderTabs() {
+    if (!state.$overlay) return;
+    const activeTab = state.preferences.activeTab === 'worldbooks' ? 'worldbooks' : 'connections';
+    const profiles = getConnectionProfilesOrdered();
+    const wbPresets = state.preferences.worldbookPresets || [];
+    state.$overlay.find('#wbm_tab_count_connections').text(String(profiles.length));
+    state.$overlay.find('#wbm_tab_count_worldbooks').text(String(wbPresets.length));
+    state.$overlay.find('[data-wbm-tab]').each(function () {
+      const isCurrent = $(this).attr('data-wbm-tab') === activeTab;
+      $(this).toggleClass('is-active', isCurrent).attr('aria-selected', isCurrent ? 'true' : 'false');
+    });
+    state.$overlay.find('#wbm_panel_connections').toggleClass('wbm-hidden', activeTab !== 'connections');
+    state.$overlay.find('#wbm_panel_presets').toggleClass('wbm-hidden', activeTab !== 'worldbooks');
   }
 
   function renderStats() {
     if (!state.$overlay) return;
     const wbCount = state.names.length;
     const globalCount = state.globalNames.size;
-    state.$overlay.find('#wbm_stats').text(`${wbCount} 本世界书 · 全局启用 ${globalCount} 本`);
+    const cm = getConnectionManagerSettings();
+    const activeProfile = cm && cm.selectedProfile ? cm.profiles.find(p => p.id === cm.selectedProfile) : null;
+    const connPart = activeProfile ? `当前连接：${activeProfile.name}` : `连接配置 ${cm ? cm.profiles.length : 0} 个`;
+    state.$overlay.find('#wbm_stats').text(`${connPart} · 全局世界书 ${globalCount}/${wbCount} 本`);
+  }
+
+  function renderConnectionPresets() {
+    if (!state.$overlay) return;
+    const $list = state.$overlay.find('#wbm_connection_preset_list');
+    const available = isConnectionManagerAvailable();
+    state.$overlay.find('#wbm_cp_save').prop('disabled', !available);
+
+    if (!available) {
+      $list.html(
+        `<div class="wbm-empty"><i class="fa-solid fa-plug-circle-exclamation"></i><span>未启用 SillyTavern 内置「API 连接配置 (Connection Manager)」扩展，请先在酒馆扩展中启用</span></div>`,
+      );
+      return;
+    }
+
+    const cm = getConnectionManagerSettings();
+    const selectedId = cm ? cm.selectedProfile : null;
+    const profiles = getConnectionProfilesOrdered();
+
+    const html = profiles.length
+      ? profiles
+          .map(profile => {
+            const isActive = profile.id === selectedId;
+            return `
+              <div class="wbm-preset-item${isActive ? ' is-active-profile' : ''}" data-connection-profile="${escapeHtml(profile.id)}" data-preset-id="${escapeHtml(profile.id)}">
+                <span class="wbm-preset-handle" title="按住拖动排序"><i class="fa-solid fa-grip-vertical"></i></span>
+                <div class="wbm-preset-main">
+                  <div class="wbm-preset-name-row">
+                    <div class="wbm-preset-name" data-preset-name title="双击重命名">${escapeHtml(profile.name)}</div>
+                    ${isActive ? '<span class="wbm-active-pill">当前</span>' : ''}
+                  </div>
+                  <div class="wbm-preset-meta">${describeConnectionBadges(profile)}</div>
+                </div>
+                <div class="wbm-preset-actions">
+                  <button type="button" class="wbm-icon-btn" data-cp-action="apply" data-preset-id="${escapeHtml(profile.id)}" title="一键切换此 API 连接配置并应用绑定的世界书"><i class="fa-solid fa-play"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="update" data-preset-id="${escapeHtml(profile.id)}" title="更新连接配置或绑定世界书"><i class="fa-solid fa-rotate"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="copy" data-preset-id="${escapeHtml(profile.id)}" title="复制此连接配置与世界书绑定"><i class="fa-solid fa-clone"></i></button>
+                  <button type="button" class="wbm-icon-btn" data-cp-action="delete" data-preset-id="${escapeHtml(profile.id)}" title="删除此连接配置"><i class="fa-solid fa-trash-can"></i></button>
+                </div>
+              </div>`;
+          })
+          .join('')
+      : `<div class="wbm-empty"><i class="fa-solid fa-plug"></i><span>暂无 API 连接配置，点击右上角「保存当前」创建连接与世界书快照</span></div>`;
+
+    $list.html(html);
+
+    $list
+      .find('[data-cp-action]')
+      .off('click')
+      .on('click', function () {
+        if (state.busy) return;
+        const action = $(this).data('cp-action');
+        const id = $(this).data('preset-id');
+        if (action === 'apply') applyConnectionSnapshot(id);
+        else if (action === 'update') updateConnectionSnapshot(id);
+        else if (action === 'copy') duplicateConnectionProfile(id);
+        else if (action === 'delete') deleteConnectionProfile(id);
+      });
   }
 
   function renderPresets() {
     if (!state.$overlay) return;
     const worldbookPresets = state.preferences.worldbookPresets || [];
+    state.$overlay.find('#wbm_tab_count_worldbooks').text(String(worldbookPresets.length));
 
     const worldbookPresetHtml = worldbookPresets.length
       ? worldbookPresets
@@ -1327,6 +2045,7 @@
       .find('[data-wbp-preset-action]')
       .off('click')
       .on('click', function () {
+        if (state.busy) return;
         const action = $(this).data('wbp-preset-action');
         const id = $(this).data('preset-id');
         if (action === 'apply') applyWorldbookPreset(id);
@@ -1337,6 +2056,9 @@
   }
 
   function findPreset(collectionKey, presetId) {
+    if (collectionKey === 'connections') {
+      return getConnectionProfileById(presetId);
+    }
     return (state.preferences[collectionKey] || []).find(item => item.id === presetId) || null;
   }
 
@@ -1348,6 +2070,11 @@
         return $(this).attr('data-preset-id');
       })
       .get();
+    if (collectionKey === 'connections') {
+      state.preferences.connectionProfileOrder = ids;
+      savePreferences();
+      return;
+    }
     const current = state.preferences[collectionKey] || [];
     const map = new Map(current.map(item => [item.id, item]));
     const ordered = [];
@@ -1372,17 +2099,21 @@
     const $input = $('<input type="text" class="wbm-input wbm-preset-name-input" />').val(original);
     $nameEl.data('renaming', true).addClass('is-renaming').after($input);
     let settled = false;
-    const finish = commit => {
+    const finish = async commit => {
       if (settled) return;
       settled = true;
       const next = text($input.val()).trim();
       $input.remove();
       $nameEl.removeClass('is-renaming').removeData('renaming');
       if (commit && next && next !== original) {
-        preset.name = next;
-        savePreferences();
-        notify(`已重命名为：${next}`, 'success');
-        renderPresets();
+        if (collectionKey === 'connections') {
+          await renameConnectionProfile(presetId, next);
+        } else {
+          preset.name = next;
+          savePreferences();
+          notify(`已重命名为：${next}`, 'success');
+          renderPresets();
+        }
       }
     };
     $input.on('keydown', event => {
@@ -1523,7 +2254,7 @@
 
   function updateFooterStatus() {
     if (!state.$overlay) return;
-    state.$overlay.find('#wbm_status').text(state.busy ? '操作中…' : '就绪');
+    state.$overlay.find('#wbm_status').text(state.busy ? state.busyText || '操作中…' : '就绪');
   }
 
   // ---------------------------------------------------------------------------
@@ -1586,7 +2317,7 @@
           </div>
           <div class="inline-drawer-content">
             <div class="wbm-help" style="margin-bottom:8px">
-              全局世界书预设管理。
+              全局世界书预设 + API 连接配置与世界书绑定快照管理。
             </div>
             <div class="flex-container flexGap5" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
               <div id="wbm_settings_open" class="menu_button">世界书管理设置</div>
@@ -1625,8 +2356,18 @@
       if (!state.opened || !state.domReady) return;
       refreshWorldbookNames().then(renderStats).catch(() => undefined);
     }, 120);
+    const syncConnectionProfiles = debounce(() => {
+      if (!state.opened || !state.domReady) return;
+      renderStats();
+      renderTabs();
+      renderConnectionPresets();
+    }, 100);
     eventOn(tavern_events.WORLDINFO_SETTINGS_UPDATED, syncWorldbookSummary);
     eventOn(tavern_events.WORLDINFO_UPDATED, syncWorldbookSummary);
+    eventOn(tavern_events.CONNECTION_PROFILE_LOADED, syncConnectionProfiles);
+    eventOn(tavern_events.CONNECTION_PROFILE_CREATED, syncConnectionProfiles);
+    eventOn(tavern_events.CONNECTION_PROFILE_UPDATED, syncConnectionProfiles);
+    eventOn(tavern_events.CONNECTION_PROFILE_DELETED, syncConnectionProfiles);
     $('#world_info').on('change.wbm_sync', syncWorldbookSummary);
   }
 
