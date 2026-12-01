@@ -17,7 +17,8 @@
   const STYLE_ID = 'mq_style';
   const BAR_ID = 'mq_bar';
   const ENQUEUE_BTN_ID = 'mq_enqueue_btn';
-  const DISPATCH_DELAY_MS = 400;
+  const DISPATCH_DELAY_MS = 350;
+  const WATCH_INTERVAL_MS = 500;
   const RETRY_DISPATCH_MS = 1200;
   const FAIL_TIMEOUT_MS = 6000;
 
@@ -26,6 +27,7 @@
   let nextItemId = 1;
   let lastChatKey = '';
   let dispatchTimer = null;
+  let watchTimer = null;
   let retryTimer = null;
   let failTimer = null;
   let activeDispatch = null;
@@ -85,11 +87,38 @@
     $ta[0].dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
   }
 
+  function stopWatcher() {
+    if (watchTimer !== null) {
+      clearInterval(watchTimer);
+      watchTimer = null;
+    }
+  }
+
+  function syncWatcher() {
+    const state = getState();
+    const shouldWatch = state.items.length > 0 && !state.paused;
+    if (shouldWatch && watchTimer === null) {
+      watchTimer = setInterval(() => {
+        const cur = getState();
+        if (cur.items.length === 0 || cur.paused) {
+          stopWatcher();
+          return;
+        }
+        if (!activeDispatch && dispatchTimer === null && !isGenerating() && !isPopupOpen()) {
+          tryDispatchNext();
+        }
+      }, WATCH_INTERVAL_MS);
+    } else if (!shouldWatch && watchTimer !== null) {
+      stopWatcher();
+    }
+  }
+
   function clearAllTimers() {
     if (dispatchTimer !== null) {
       clearTimeout(dispatchTimer);
       dispatchTimer = null;
     }
+    stopWatcher();
     if (retryTimer !== null) {
       clearTimeout(retryTimer);
       retryTimer = null;
@@ -592,6 +621,7 @@
   function renderBar() {
     const state = getState();
     const count = state.items.length;
+    syncWatcher();
 
     const $badge = $(`#${ENQUEUE_BTN_ID} .mq-badge`);
     if ($badge.length) {
@@ -736,10 +766,12 @@
       attributeFilter: ['data-generating'],
     });
 
-    eventOn(tavern_events.GENERATION_AFTER_COMMANDS, () => {
+    eventOn(tavern_events.GENERATION_AFTER_COMMANDS, (_type, _opt, dryRun) => {
+      if (dryRun) return;
       if (activeDispatch) confirmActiveDispatch();
     });
-    eventOn(tavern_events.GENERATION_STARTED, () => {
+    eventOn(tavern_events.GENERATION_STARTED, (type, _opt, dryRun) => {
+      if (dryRun || type === 'quiet') return;
       if (dispatchTimer !== null) {
         clearTimeout(dispatchTimer);
         dispatchTimer = null;
