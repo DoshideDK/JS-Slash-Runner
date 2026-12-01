@@ -3,7 +3,7 @@
  *
  * 功能：
  * 1. AI 生成回复期间，用户仍可在输入框继续打字并按 Enter（或点击「加入队列」按钮）将消息加入队列。
- * 2. 待当前回复完全结束后，严格按照先进先出 (FIFO) 顺序逐条发送，绝不合并。
+ * 2. 待当前回复结束、原生发送按钮恢复可用后，严格按照先进先出 (FIFO) 顺序逐条发送，绝不合并。
  * 3. 自动保护输入框里尚未发送的草稿，派发队列消息时不覆盖正在输入的内容。
  * 4. 队列按角色/聊天隔离；用户手动中止生成或切换聊天时自动暂停队列，防止误发。
  */
@@ -17,19 +17,21 @@
   const STYLE_ID = 'mq_style';
   const BAR_ID = 'mq_bar';
   const ENQUEUE_BTN_ID = 'mq_enqueue_btn';
+
   const DISPATCH_DELAY_MS = 350;
-  const WATCH_INTERVAL_MS = 500;
-  const RETRY_DISPATCH_MS = 1200;
-  const FAIL_TIMEOUT_MS = 6000;
+  const WATCH_INTERVAL_MS = 350;
+  const RETRY_INTERVAL_MS = 900;
+  const MAX_RETRIES = 3;
 
   // 按 chatKey 隔离存储：{ [chatKey]: { items: Array<{ id: number, text: string }>, paused: boolean } }
   const queuesByChat = new Map();
   let nextItemId = 1;
   let lastChatKey = '';
+
   let dispatchTimer = null;
   let watchTimer = null;
   let retryTimer = null;
-  let failTimer = null;
+  // { item, chatKey, draftInfo, attempts }
   let activeDispatch = null;
   let bodyObserver = null;
 
@@ -57,8 +59,25 @@
     return queuesByChat.get(chatKey);
   }
 
+  // 直接以原生 #send_but 是否恢复可见作为「已停下且可发送」的真相源
+  function isSendButtonReady() {
+    if (UI_DOC.body.dataset.generating === 'true' || UI_DOC.body.dataset.swiping === 'true') {
+      return false;
+    }
+    const mesStop = UI_DOC.getElementById('mes_stop');
+    if (mesStop && UI_WINDOW.getComputedStyle(mesStop).display !== 'none') {
+      return false;
+    }
+    const sendBut = UI_DOC.getElementById('send_but');
+    if (!sendBut || sendBut.classList.contains('displayNone')) {
+      return false;
+    }
+    const style = UI_WINDOW.getComputedStyle(sendBut);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  }
+
   function isGenerating() {
-    return UI_DOC.body.dataset.generating === 'true' || $('#mes_stop').is(':visible');
+    return !isSendButtonReady();
   }
 
   function isPopupOpen() {
@@ -87,56 +106,58 @@
     $ta[0].dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
   }
 
+  function clearDispatchTimer() {
+    if (dispatchTimer !== null) {
+      UI_WINDOW.clearTimeout(dispatchTimer);
+      dispatchTimer = null;
+    }
+  }
+
+  function clearRetryTimer() {
+    if (retryTimer !== null) {
+      UI_WINDOW.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+  }
+
   function stopWatcher() {
     if (watchTimer !== null) {
-      clearInterval(watchTimer);
+      UI_WINDOW.clearInterval(watchTimer);
       watchTimer = null;
     }
+  }
+
+  function clearAllTimers() {
+    clearDispatchTimer();
+    clearRetryTimer();
+    stopWatcher();
   }
 
   function syncWatcher() {
     const state = getState();
     const shouldWatch = state.items.length > 0 && !state.paused;
     if (shouldWatch && watchTimer === null) {
-      watchTimer = setInterval(() => {
+      watchTimer = UI_WINDOW.setInterval(() => {
         const cur = getState();
         if (cur.items.length === 0 || cur.paused) {
           stopWatcher();
           return;
         }
-        if (!activeDispatch && dispatchTimer === null && !isGenerating() && !isPopupOpen()) {
+        // 如果正在派发，检查原生发送按钮是否已消失（说明酒馆已受理）
+        if (activeDispatch) {
+          const taVal = String($('#send_textarea').val());
+          if (!isSendButtonReady() || taVal !== activeDispatch.item.text) {
+            confirmActiveDispatch();
+          }
+          return;
+        }
+        // 原生发送按钮恢复可见且无弹窗 -> 派发队首
+        if (dispatchTimer === null && isSendButtonReady() && !isPopupOpen()) {
           tryDispatchNext();
         }
       }, WATCH_INTERVAL_MS);
     } else if (!shouldWatch && watchTimer !== null) {
       stopWatcher();
-    }
-  }
-
-  function clearAllTimers() {
-    if (dispatchTimer !== null) {
-      clearTimeout(dispatchTimer);
-      dispatchTimer = null;
-    }
-    stopWatcher();
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    if (failTimer !== null) {
-      clearTimeout(failTimer);
-      failTimer = null;
-    }
-  }
-
-  function clearDispatchTimers() {
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    if (failTimer !== null) {
-      clearTimeout(failTimer);
-      failTimer = null;
     }
   }
 
@@ -156,17 +177,38 @@
     }
   }
 
+  // 确认酒馆已受理当前派发的队首消息：此时才真正移出队列并恢复用户草稿
   function confirmActiveDispatch() {
     if (!activeDispatch) return;
     const finished = activeDispatch;
     activeDispatch = null;
-    clearDispatchTimers();
-    console.debug(LOG, '队首消息已被酒馆受理', finished.item.id);
-    // 稍等一个微任务，等酒馆清空 #send_textarea 后再恢复草稿
-    setTimeout(() => {
+    clearRetryTimer();
+
+    const state = getState(finished.chatKey);
+    const idx = state.items.findIndex(x => x.id === finished.item.id);
+    if (idx !== -1) {
+      state.items.splice(idx, 1);
+    }
+
+    console.debug(LOG, '队首消息已确认发出', finished.item.id);
+    UI_WINDOW.setTimeout(() => {
       restoreDraftIfEmpty(finished.draftInfo);
       renderBar();
-    }, 50);
+    }, 60);
+    renderBar();
+  }
+
+  function abortActiveDispatch(restoreDraft = true) {
+    if (!activeDispatch) return;
+    const aborted = activeDispatch;
+    activeDispatch = null;
+    clearRetryTimer();
+    if (restoreDraft && computeChatKey() === aborted.chatKey) {
+      const nowText = String($('#send_textarea').val());
+      if (nowText === aborted.item.text) {
+        setTextareaValue(aborted.draftInfo.draft || '');
+      }
+    }
   }
 
   function enqueueFromTextarea() {
@@ -181,26 +223,63 @@
     $ta.trigger('focus');
     renderBar();
 
-    // 若恰好已空闲且未暂停，直接调度派发
-    if (!isGenerating() && !state.paused && !activeDispatch) {
+    if (isSendButtonReady() && !state.paused && !activeDispatch) {
       scheduleDispatch(80);
     }
     return true;
   }
 
   function scheduleDispatch(delayMs = DISPATCH_DELAY_MS) {
-    if (dispatchTimer !== null) {
-      clearTimeout(dispatchTimer);
-      dispatchTimer = null;
-    }
+    clearDispatchTimer();
     const state = getState();
     if (state.paused || state.items.length === 0 || activeDispatch) {
       return;
     }
-    dispatchTimer = setTimeout(() => {
+    dispatchTimer = UI_WINDOW.setTimeout(() => {
       dispatchTimer = null;
       tryDispatchNext();
     }, delayMs);
+  }
+
+  function triggerSendClick() {
+    const sendBut = UI_DOC.getElementById('send_but');
+    if (!sendBut) return;
+    $('#send_but').trigger('click');
+  }
+
+  function scheduleRetryCheck() {
+    clearRetryTimer();
+    retryTimer = UI_WINDOW.setTimeout(() => {
+      retryTimer = null;
+      if (!activeDispatch) return;
+
+      const { item, chatKey } = activeDispatch;
+      if (computeChatKey() !== chatKey) {
+        abortActiveDispatch(false);
+        renderBar();
+        return;
+      }
+
+      const nowText = String($('#send_textarea').val());
+      if (!isSendButtonReady() || nowText !== item.text) {
+        confirmActiveDispatch();
+        return;
+      }
+
+      if (activeDispatch.attempts < MAX_RETRIES) {
+        activeDispatch.attempts += 1;
+        console.debug(LOG, `重试触发发送 (${activeDispatch.attempts}/${MAX_RETRIES})`, item.id);
+        triggerSendClick();
+        scheduleRetryCheck();
+      } else {
+        // 多次重试仍无响应：保留队首并暂停，恢复用户草稿
+        const state = getState(chatKey);
+        state.paused = true;
+        abortActiveDispatch(true);
+        renderBar();
+        toastr.warning('自动发送队列消息未响应，已暂停队列（可点击继续重试）', '消息队列');
+      }
+    }, RETRY_INTERVAL_MS);
   }
 
   function tryDispatchNext() {
@@ -210,7 +289,7 @@
     if (state.paused || state.items.length === 0 || activeDispatch) {
       return;
     }
-    if (isGenerating() || isPopupOpen()) {
+    if (!isSendButtonReady() || isPopupOpen()) {
       return;
     }
 
@@ -223,12 +302,10 @@
     }
 
     const $ta = $('#send_textarea');
-    const $sendBut = $('#send_but');
-    if (!$ta.length || !$sendBut.length) {
-      return;
-    }
+    if (!$ta.length) return;
 
-    const item = state.items.shift();
+    // 先 peek 队首，确认酒馆受理后再移出，确保绝不丢消息
+    const item = state.items[0];
     if (!item) return;
 
     const currentDraft = String($ta.val());
@@ -239,45 +316,13 @@
       selEnd: taEl.selectionEnd,
     };
 
-    activeDispatch = { item, chatKey: targetChatKey, draftInfo };
+    activeDispatch = { item, chatKey: targetChatKey, draftInfo, attempts: 0 };
     renderBar();
 
     console.debug(LOG, '派发队首消息', item.id);
     setTextareaValue(item.text);
-    $sendBut.trigger('click');
-
-    // 若 1.2s 后仍未进入生成且输入框文本仍在（可能被 SimpleMutex 吞掉），再触发一次
-    retryTimer = setTimeout(() => {
-      retryTimer = null;
-      if (!activeDispatch || activeDispatch.item.id !== item.id) return;
-      if (isGenerating() || String($('#send_textarea').val()) !== item.text) {
-        confirmActiveDispatch();
-        return;
-      }
-      console.debug(LOG, '首次触发未响应，重试派发', item.id);
-      $('#send_but').trigger('click');
-    }, RETRY_DISPATCH_MS);
-
-    // 6s 后仍无任何受理信号则判定失败，退回队首并暂停
-    failTimer = setTimeout(() => {
-      failTimer = null;
-      if (!activeDispatch || activeDispatch.item.id !== item.id) return;
-      const stillSameChat = computeChatKey() === targetChatKey;
-      const nowText = String($('#send_textarea').val());
-      if (isGenerating() || nowText !== item.text) {
-        confirmActiveDispatch();
-        return;
-      }
-      activeDispatch = null;
-      clearDispatchTimers();
-      state.items.unshift(item);
-      state.paused = true;
-      if (stillSameChat) {
-        setTextareaValue(currentDraft);
-      }
-      renderBar();
-      toastr.warning('自动发送队列消息超时未响应，已暂停队列', '消息队列');
-    }, FAIL_TIMEOUT_MS);
+    triggerSendClick();
+    scheduleRetryCheck();
   }
 
   // 主页面捕获阶段拦截 Enter 键
@@ -557,21 +602,17 @@
       case 'toggle-pause':
         state.paused = !state.paused;
         if (state.paused) {
-          if (dispatchTimer !== null) {
-            clearTimeout(dispatchTimer);
-            dispatchTimer = null;
-          }
-        } else if (!isGenerating() && state.items.length > 0 && !activeDispatch) {
+          clearDispatchTimer();
+          abortActiveDispatch(true);
+        } else if (isSendButtonReady() && state.items.length > 0 && !activeDispatch) {
           scheduleDispatch(80);
         }
         renderBar();
         break;
 
       case 'clear':
-        if (dispatchTimer !== null) {
-          clearTimeout(dispatchTimer);
-          dispatchTimer = null;
-        }
+        clearDispatchTimer();
+        abortActiveDispatch(true);
         state.items = [];
         state.paused = false;
         renderBar();
@@ -643,7 +684,7 @@
       statusClass = 'mq-paused';
     } else if (activeDispatch) {
       statusText = '正在发送队首…';
-    } else if (!isGenerating()) {
+    } else if (isSendButtonReady()) {
       statusText = '准备发送下一条…';
     }
 
@@ -705,7 +746,6 @@
   }
 
   function handleGenerationEnded() {
-    console.debug(LOG, '收到 GENERATION_ENDED');
     renderBar();
     const state = getState();
     if (!state.paused && state.items.length > 0 && !activeDispatch) {
@@ -715,7 +755,7 @@
 
   function handleGenerationStopped() {
     clearAllTimers();
-    activeDispatch = null;
+    abortActiveDispatch(true);
     const state = getState();
     if (state.items.length > 0 && !state.paused) {
       state.paused = true;
@@ -726,7 +766,7 @@
 
   function handleChatChanged() {
     clearAllTimers();
-    activeDispatch = null;
+    abortActiveDispatch(false);
 
     if (lastChatKey && queuesByChat.has(lastChatKey)) {
       const prev = queuesByChat.get(lastChatKey);
@@ -747,14 +787,14 @@
 
     UI_DOC.addEventListener('keydown', onDocumentKeyDown, true);
 
-    // 监听 body[data-generating] 变化：确认派发受理 + 生成结束兜底调度
+    // 监听 body 的 data-generating / data-swiping 变化，直接对齐原生发送按钮显隐
     bodyObserver = new UI_WINDOW.MutationObserver(() => {
-      const generating = isGenerating();
-      if (generating && activeDispatch) {
+      const ready = isSendButtonReady();
+      if (!ready && activeDispatch) {
         confirmActiveDispatch();
       }
       renderBar();
-      if (!generating) {
+      if (ready) {
         const state = getState();
         if (!state.paused && state.items.length > 0 && !activeDispatch && dispatchTimer === null) {
           scheduleDispatch(DISPATCH_DELAY_MS);
@@ -763,22 +803,10 @@
     });
     bodyObserver.observe(UI_DOC.body, {
       attributes: true,
-      attributeFilter: ['data-generating'],
+      attributeFilter: ['data-generating', 'data-swiping'],
     });
 
-    eventOn(tavern_events.GENERATION_AFTER_COMMANDS, (_type, _opt, dryRun) => {
-      if (dryRun) return;
-      if (activeDispatch) confirmActiveDispatch();
-    });
-    eventOn(tavern_events.GENERATION_STARTED, (type, _opt, dryRun) => {
-      if (dryRun || type === 'quiet') return;
-      if (dispatchTimer !== null) {
-        clearTimeout(dispatchTimer);
-        dispatchTimer = null;
-      }
-      if (activeDispatch) confirmActiveDispatch();
-      renderBar();
-    });
+    // 仅在酒馆真正发出用户消息或原生按钮变为停止态时才确认受理，不在 GENERATION_AFTER_COMMANDS 提前释放
     eventOn(tavern_events.MESSAGE_SENT, () => {
       if (activeDispatch) confirmActiveDispatch();
     });
