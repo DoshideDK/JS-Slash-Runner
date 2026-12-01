@@ -17,17 +17,18 @@
   const STYLE_ID = 'mq_style';
   const BAR_ID = 'mq_bar';
   const ENQUEUE_BTN_ID = 'mq_enqueue_btn';
-  const DISPATCH_DELAY_MS = 300;
-  const VERIFY_DISPATCH_MS = 180;
+  const DISPATCH_DELAY_MS = 400;
+  const RETRY_DISPATCH_MS = 1200;
+  const FAIL_TIMEOUT_MS = 6000;
 
   // 按 chatKey 隔离存储：{ [chatKey]: { items: Array<{ id: number, text: string }>, paused: boolean } }
   const queuesByChat = new Map();
   let nextItemId = 1;
-  let currentChatKey = '';
+  let lastChatKey = '';
   let dispatchTimer = null;
-  let verifyTimer = null;
-  let isDispatching = false;
-  let pendingDraftRestore = null;
+  let retryTimer = null;
+  let failTimer = null;
+  let activeDispatch = null;
   let bodyObserver = null;
 
   function getContext() {
@@ -46,7 +47,8 @@
     return `none:${chatId}`;
   }
 
-  function getState(chatKey = currentChatKey) {
+  function getState(chatKey = computeChatKey()) {
+    lastChatKey = chatKey;
     if (!queuesByChat.has(chatKey)) {
       queuesByChat.set(chatKey, { items: [], paused: false });
     }
@@ -83,18 +85,59 @@
     $ta[0].dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
   }
 
-  function cancelDispatchTimer() {
+  function clearAllTimers() {
     if (dispatchTimer !== null) {
       clearTimeout(dispatchTimer);
       dispatchTimer = null;
     }
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (failTimer !== null) {
+      clearTimeout(failTimer);
+      failTimer = null;
+    }
   }
 
-  function cancelVerifyTimer() {
-    if (verifyTimer !== null) {
-      clearTimeout(verifyTimer);
-      verifyTimer = null;
+  function clearDispatchTimers() {
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
     }
+    if (failTimer !== null) {
+      clearTimeout(failTimer);
+      failTimer = null;
+    }
+  }
+
+  function restoreDraftIfEmpty(draftInfo) {
+    if (!draftInfo || !draftInfo.draft) return;
+    const $ta = $('#send_textarea');
+    if (!$ta.length) return;
+    if (String($ta.val()) === '') {
+      setTextareaValue(draftInfo.draft);
+      try {
+        if (typeof draftInfo.selStart === 'number' && typeof draftInfo.selEnd === 'number') {
+          $ta[0].setSelectionRange(draftInfo.selStart, draftInfo.selEnd);
+        }
+      } catch (_) {
+        // 忽略不可设置选区的异常
+      }
+    }
+  }
+
+  function confirmActiveDispatch() {
+    if (!activeDispatch) return;
+    const finished = activeDispatch;
+    activeDispatch = null;
+    clearDispatchTimers();
+    console.debug(LOG, '队首消息已被酒馆受理', finished.item.id);
+    // 稍等一个微任务，等酒馆清空 #send_textarea 后再恢复草稿
+    setTimeout(() => {
+      restoreDraftIfEmpty(finished.draftInfo);
+      renderBar();
+    }, 50);
   }
 
   function enqueueFromTextarea() {
@@ -110,16 +153,19 @@
     renderBar();
 
     // 若恰好已空闲且未暂停，直接调度派发
-    if (!isGenerating() && !state.paused && !isDispatching) {
-      scheduleDispatch(50);
+    if (!isGenerating() && !state.paused && !activeDispatch) {
+      scheduleDispatch(80);
     }
     return true;
   }
 
   function scheduleDispatch(delayMs = DISPATCH_DELAY_MS) {
-    cancelDispatchTimer();
+    if (dispatchTimer !== null) {
+      clearTimeout(dispatchTimer);
+      dispatchTimer = null;
+    }
     const state = getState();
-    if (state.paused || state.items.length === 0 || isDispatching) {
+    if (state.paused || state.items.length === 0 || activeDispatch) {
       return;
     }
     dispatchTimer = setTimeout(() => {
@@ -128,35 +174,22 @@
     }, delayMs);
   }
 
-  function restoreSavedDraftIfUnchanged() {
-    if (!pendingDraftRestore) return;
-    const { draft, selStart, selEnd } = pendingDraftRestore;
-    pendingDraftRestore = null;
-    if (!draft) return;
-
-    const $ta = $('#send_textarea');
-    if (!$ta.length) return;
-    // 仅当输入框当前为空（已被酒馆消费且用户未重新输入）时恢复草稿
-    if (String($ta.val()) === '') {
-      setTextareaValue(draft);
-      try {
-        if (typeof selStart === 'number' && typeof selEnd === 'number') {
-          $ta[0].setSelectionRange(selStart, selEnd);
-        }
-      } catch (_) {
-        // 忽略不可设置选区的异常
-      }
-    }
-  }
-
   function tryDispatchNext() {
-    const targetChatKey = currentChatKey;
+    const targetChatKey = computeChatKey();
     const state = getState(targetChatKey);
 
-    if (state.paused || state.items.length === 0 || isDispatching) {
+    if (state.paused || state.items.length === 0 || activeDispatch) {
       return;
     }
     if (isGenerating() || isPopupOpen()) {
+      return;
+    }
+
+    const ctx = getContext();
+    if (ctx.onlineStatus === 'no_connection') {
+      state.paused = true;
+      renderBar();
+      toastr.warning('当前未连接 API，待发队列已暂停', '消息队列');
       return;
     }
 
@@ -169,50 +202,53 @@
     const item = state.items.shift();
     if (!item) return;
 
-    // 暂存用户正在打字的草稿
     const currentDraft = String($ta.val());
     const taEl = $ta[0];
-    pendingDraftRestore = {
+    const draftInfo = {
       draft: currentDraft,
       selStart: taEl.selectionStart,
       selEnd: taEl.selectionEnd,
     };
 
-    isDispatching = true;
+    activeDispatch = { item, chatKey: targetChatKey, draftInfo };
     renderBar();
 
+    console.debug(LOG, '派发队首消息', item.id);
     setTextareaValue(item.text);
     $sendBut.trigger('click');
 
-    // 验证发送是否被酒馆受理
-    cancelVerifyTimer();
-    verifyTimer = setTimeout(() => {
-      verifyTimer = null;
-      const stillSameChat = currentChatKey === targetChatKey;
-      const nowText = String($('#send_textarea').val());
-      const accepted = isGenerating() || nowText !== item.text;
-
-      isDispatching = false;
-
-      if (accepted) {
-        restoreSavedDraftIfUnchanged();
-        renderBar();
-        // 兜底：若发的是瞬间完成的斜杠命令（没有进入生成态），继续派发下一条
-        if (stillSameChat && !isGenerating() && !state.paused && state.items.length > 0) {
-          scheduleDispatch(DISPATCH_DELAY_MS);
-        }
-      } else {
-        // 未被酒馆受理（如离线、正在编辑等）：退回队首并暂停，恢复用户草稿
-        state.items.unshift(item);
-        state.paused = true;
-        if (stillSameChat) {
-          setTextareaValue(currentDraft);
-          pendingDraftRestore = null;
-        }
-        renderBar();
-        toastr.warning('无法自动发送队列消息（可能未连接 API 或正在编辑），已暂停队列', '消息队列');
+    // 若 1.2s 后仍未进入生成且输入框文本仍在（可能被 SimpleMutex 吞掉），再触发一次
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!activeDispatch || activeDispatch.item.id !== item.id) return;
+      if (isGenerating() || String($('#send_textarea').val()) !== item.text) {
+        confirmActiveDispatch();
+        return;
       }
-    }, VERIFY_DISPATCH_MS);
+      console.debug(LOG, '首次触发未响应，重试派发', item.id);
+      $('#send_but').trigger('click');
+    }, RETRY_DISPATCH_MS);
+
+    // 6s 后仍无任何受理信号则判定失败，退回队首并暂停
+    failTimer = setTimeout(() => {
+      failTimer = null;
+      if (!activeDispatch || activeDispatch.item.id !== item.id) return;
+      const stillSameChat = computeChatKey() === targetChatKey;
+      const nowText = String($('#send_textarea').val());
+      if (isGenerating() || nowText !== item.text) {
+        confirmActiveDispatch();
+        return;
+      }
+      activeDispatch = null;
+      clearDispatchTimers();
+      state.items.unshift(item);
+      state.paused = true;
+      if (stillSameChat) {
+        setTextareaValue(currentDraft);
+      }
+      renderBar();
+      toastr.warning('自动发送队列消息超时未响应，已暂停队列', '消息队列');
+    }, FAIL_TIMEOUT_MS);
   }
 
   // 主页面捕获阶段拦截 Enter 键
@@ -229,7 +265,7 @@
     }
 
     const state = getState();
-    const shouldQueue = isGenerating() || isDispatching || (!state.paused && state.items.length > 0);
+    const shouldQueue = isGenerating() || Boolean(activeDispatch) || (!state.paused && state.items.length > 0);
     if (!shouldQueue) {
       return;
     }
@@ -248,37 +284,41 @@
     const style = UI_DOC.createElement('style');
     style.id = STYLE_ID;
     style.textContent = `
-      #${ENQUEUE_BTN_ID} {
+      /* 高优先级覆盖 #rightSendForm > div:not(.mes_stop) 的 display: flex，平时彻底隐藏 */
+      #rightSendForm > #${ENQUEUE_BTN_ID} {
         display: none;
+        position: relative;
         align-items: center;
         justify-content: center;
-        position: relative;
-        width: 40px;
-        height: 40px;
+        width: var(--bottomFormBlockSize);
+        height: var(--bottomFormBlockSize);
+        margin: 0;
+        border: none;
         cursor: pointer;
-        opacity: 0.8;
-        transition: opacity 0.15s ease, transform 0.15s ease;
+        opacity: 0.75;
         color: var(--SmartThemeBodyColor, #eee);
+        order: 1;
       }
-      #${ENQUEUE_BTN_ID}:hover {
+      #rightSendForm > #${ENQUEUE_BTN_ID}:hover {
         opacity: 1;
+        filter: brightness(1.2);
       }
-      body[data-generating="true"] #${ENQUEUE_BTN_ID} {
+      body[data-generating="true"] #rightSendForm > #${ENQUEUE_BTN_ID} {
         display: flex;
       }
       #${ENQUEUE_BTN_ID} .mq-badge {
         position: absolute;
         top: 2px;
         right: 2px;
-        min-width: 15px;
-        height: 15px;
+        min-width: 14px;
+        height: 14px;
         padding: 0 3px;
         border-radius: 999px;
         background: var(--SmartThemeQuoteColor, #4a90e2);
         color: #fff;
         font-size: 10px;
         font-weight: 700;
-        line-height: 15px;
+        line-height: 14px;
         text-align: center;
         pointer-events: none;
       }
@@ -291,14 +331,15 @@
         flex-direction: column;
         gap: 4px;
         width: 100%;
-        padding: 6px 8px;
-        margin-bottom: 4px;
+        padding: 5px 8px;
+        margin: 0 0 4px 0;
         box-sizing: border-box;
-        border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+        border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.16));
         border-radius: 8px;
-        background: var(--SmartThemeBlurTintColor, rgba(20, 20, 24, 0.82));
+        background: var(--SmartThemeBlurTintColor, rgba(20, 20, 24, 0.85));
         color: var(--SmartThemeBodyColor, #eee);
         font-size: 12px;
+        line-height: 1.3;
       }
       #${BAR_ID}.mq-visible {
         display: flex;
@@ -308,19 +349,24 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        line-height: 1.2;
+        min-height: 20px;
       }
       #${BAR_ID} .mq-title {
         display: flex;
         align-items: center;
         gap: 6px;
+        font-size: 12px;
         font-weight: 600;
         min-width: 0;
+      }
+      #${BAR_ID} .mq-title > i {
+        font-size: 11px;
+        opacity: 0.8;
       }
       #${BAR_ID} .mq-status {
         font-size: 11px;
         font-weight: 400;
-        opacity: 0.72;
+        opacity: 0.68;
       }
       #${BAR_ID} .mq-status.mq-paused {
         color: #f0ad4e;
@@ -329,50 +375,62 @@
       #${BAR_ID} .mq-actions {
         display: flex;
         align-items: center;
-        gap: 4px;
+        gap: 6px;
         flex-shrink: 0;
       }
-      #${BAR_ID} .mq-btn {
+      #${BAR_ID} .mq-action-btn {
         display: inline-flex;
         align-items: center;
+        justify-content: center;
         gap: 3px;
-        padding: 2px 7px;
+        height: 20px;
+        padding: 0 6px;
+        margin: 0;
         border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
-        border-radius: 5px;
+        border-radius: 4px;
         background: transparent;
         color: inherit;
         font-size: 11px;
+        line-height: 1;
         cursor: pointer;
-        opacity: 0.85;
+        opacity: 0.82;
+        user-select: none;
+        box-sizing: border-box;
       }
-      #${BAR_ID} .mq-btn:hover {
+      #${BAR_ID} .mq-action-btn > i {
+        font-size: 10px;
+        line-height: 1;
+      }
+      #${BAR_ID} .mq-action-btn:hover {
         opacity: 1;
-        background: rgba(255, 255, 255, 0.08);
+        background: rgba(255, 255, 255, 0.1);
       }
       #${BAR_ID} .mq-list {
         display: flex;
         flex-direction: column;
         gap: 3px;
-        max-height: 140px;
+        max-height: 132px;
         overflow-y: auto;
       }
       #${BAR_ID} .mq-item {
         display: flex;
         align-items: center;
         gap: 6px;
-        padding: 3px 6px;
+        min-height: 24px;
+        padding: 2px 6px;
         border-radius: 5px;
         background: rgba(255, 255, 255, 0.05);
+        box-sizing: border-box;
       }
       #${BAR_ID} .mq-idx {
         flex-shrink: 0;
-        min-width: 18px;
-        height: 18px;
+        width: 16px;
+        height: 16px;
         border-radius: 4px;
         background: rgba(255, 255, 255, 0.12);
-        font-size: 11px;
+        font-size: 10px;
         font-weight: 600;
-        line-height: 18px;
+        line-height: 16px;
         text-align: center;
       }
       #${BAR_ID} .mq-text {
@@ -381,6 +439,8 @@
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+        font-size: 12px;
+        line-height: 1.3;
         opacity: 0.92;
       }
       #${BAR_ID} .mq-item-ops {
@@ -393,31 +453,36 @@
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 22px;
-        height: 22px;
+        width: 20px;
+        height: 20px;
         padding: 0;
+        margin: 0;
         border: none;
         border-radius: 4px;
         background: transparent;
         color: inherit;
         cursor: pointer;
-        opacity: 0.68;
+        opacity: 0.65;
+        user-select: none;
+        box-sizing: border-box;
+      }
+      #${BAR_ID} .mq-icon-btn > i {
         font-size: 11px;
+        line-height: 1;
       }
-      #${BAR_ID} .mq-icon-btn:hover:not(:disabled) {
+      #${BAR_ID} .mq-icon-btn:hover:not(.mq-disabled) {
         opacity: 1;
-        background: rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.12);
       }
-      #${BAR_ID} .mq-icon-btn:disabled {
-        opacity: 0.25;
-        cursor: default;
+      #${BAR_ID} .mq-icon-btn.mq-disabled {
+        opacity: 0.22;
+        pointer-events: none;
       }
     `;
     UI_DOC.head.appendChild(style);
   }
 
   function mountUI() {
-    // 1. 队列条：挂在 #send_form 顶部
     if (!$(`#${BAR_ID}`).length) {
       const $bar = $(`<div id="${BAR_ID}"></div>`);
       const $nonQR = $('#nonQRFormItems');
@@ -430,13 +495,13 @@
       $bar.on('click', '[data-mq-action]', function (e) {
         e.preventDefault();
         e.stopPropagation();
+        if ($(this).hasClass('mq-disabled')) return;
         const action = $(this).attr('data-mq-action');
         const id = Number($(this).attr('data-mq-id'));
         handleBarAction(action, id);
       });
     }
 
-    // 2. 加入队列按钮：紧挨 #mes_stop 左侧，仅生成中显示
     if (!$(`#${ENQUEUE_BTN_ID}`).length && $('#mes_stop').length) {
       const $btn = $(`
         <div id="${ENQUEUE_BTN_ID}" class="interactable" title="加入待发队列（生成完后按顺序发送）" tabindex="0">
@@ -463,15 +528,21 @@
       case 'toggle-pause':
         state.paused = !state.paused;
         if (state.paused) {
-          cancelDispatchTimer();
-        } else if (!isGenerating() && state.items.length > 0) {
+          if (dispatchTimer !== null) {
+            clearTimeout(dispatchTimer);
+            dispatchTimer = null;
+          }
+        } else if (!isGenerating() && state.items.length > 0 && !activeDispatch) {
           scheduleDispatch(80);
         }
         renderBar();
         break;
 
       case 'clear':
-        cancelDispatchTimer();
+        if (dispatchTimer !== null) {
+          clearTimeout(dispatchTimer);
+          dispatchTimer = null;
+        }
         state.items = [];
         state.paused = false;
         renderBar();
@@ -535,12 +606,12 @@
       return;
     }
 
-    let statusText = '等待当前回复结束…';
+    let statusText = '等待回复结束…';
     let statusClass = '';
     if (state.paused) {
       statusText = '已暂停';
       statusClass = 'mq-paused';
-    } else if (isDispatching) {
+    } else if (activeDispatch) {
       statusText = '正在发送队首…';
     } else if (!isGenerating()) {
       statusText = '准备发送下一条…';
@@ -554,23 +625,25 @@
         const preview = item.text.replace(/\s+/g, ' ').trim();
         const escapedFull = escapeHtml(item.text);
         const escapedPreview = escapeHtml(preview);
+        const upDisabled = i === 0 ? 'mq-disabled' : '';
+        const downDisabled = i === count - 1 ? 'mq-disabled' : '';
         return `
           <div class="mq-item">
             <span class="mq-idx">${i + 1}</span>
             <span class="mq-text" title="${escapedFull}">${escapedPreview}</span>
             <span class="mq-item-ops">
-              <button type="button" class="mq-icon-btn" data-mq-action="up" data-mq-id="${item.id}" title="上移" ${i === 0 ? 'disabled' : ''}>
-                <i class="fa-solid fa-arrow-up"></i>
-              </button>
-              <button type="button" class="mq-icon-btn" data-mq-action="down" data-mq-id="${item.id}" title="下移" ${i === count - 1 ? 'disabled' : ''}>
-                <i class="fa-solid fa-arrow-down"></i>
-              </button>
-              <button type="button" class="mq-icon-btn" data-mq-action="edit" data-mq-id="${item.id}" title="撤回输入框编辑">
+              <span role="button" class="mq-icon-btn ${upDisabled}" data-mq-action="up" data-mq-id="${item.id}" title="上移">
+                <i class="fa-solid fa-chevron-up"></i>
+              </span>
+              <span role="button" class="mq-icon-btn ${downDisabled}" data-mq-action="down" data-mq-id="${item.id}" title="下移">
+                <i class="fa-solid fa-chevron-down"></i>
+              </span>
+              <span role="button" class="mq-icon-btn" data-mq-action="edit" data-mq-id="${item.id}" title="撤回输入框编辑">
                 <i class="fa-solid fa-pen"></i>
-              </button>
-              <button type="button" class="mq-icon-btn" data-mq-action="remove" data-mq-id="${item.id}" title="删除">
+              </span>
+              <span role="button" class="mq-icon-btn" data-mq-action="remove" data-mq-id="${item.id}" title="删除">
                 <i class="fa-solid fa-xmark"></i>
-              </button>
+              </span>
             </span>
           </div>
         `;
@@ -587,14 +660,14 @@
             <span class="mq-status ${statusClass}">${statusText}</span>
           </div>
           <div class="mq-actions">
-            <button type="button" class="mq-btn" data-mq-action="toggle-pause">
+            <span role="button" class="mq-action-btn" data-mq-action="toggle-pause">
               <i class="fa-solid ${pauseIcon}"></i>
               <span>${pauseLabel}</span>
-            </button>
-            <button type="button" class="mq-btn" data-mq-action="clear" title="清空当前聊天的队列">
+            </span>
+            <span role="button" class="mq-action-btn" data-mq-action="clear" title="清空当前聊天的队列">
               <i class="fa-solid fa-trash"></i>
               <span>清空</span>
-            </button>
+            </span>
           </div>
         </div>
         <div class="mq-list">${itemsHtml}</div>
@@ -602,15 +675,17 @@
   }
 
   function handleGenerationEnded() {
+    console.debug(LOG, '收到 GENERATION_ENDED');
     renderBar();
     const state = getState();
-    if (!state.paused && state.items.length > 0) {
+    if (!state.paused && state.items.length > 0 && !activeDispatch) {
       scheduleDispatch(DISPATCH_DELAY_MS);
     }
   }
 
   function handleGenerationStopped() {
-    cancelDispatchTimer();
+    clearAllTimers();
+    activeDispatch = null;
     const state = getState();
     if (state.items.length > 0 && !state.paused) {
       state.paused = true;
@@ -620,37 +695,38 @@
   }
 
   function handleChatChanged() {
-    cancelDispatchTimer();
-    cancelVerifyTimer();
-    isDispatching = false;
-    pendingDraftRestore = null;
+    clearAllTimers();
+    activeDispatch = null;
 
-    // 切出前若旧聊天还有队列，标记暂停，切回时由用户手动继续
-    if (currentChatKey && queuesByChat.has(currentChatKey)) {
-      const prev = queuesByChat.get(currentChatKey);
+    if (lastChatKey && queuesByChat.has(lastChatKey)) {
+      const prev = queuesByChat.get(lastChatKey);
       if (prev.items.length > 0) {
         prev.paused = true;
       }
     }
 
-    currentChatKey = computeChatKey();
+    lastChatKey = computeChatKey();
     renderBar();
   }
 
   function init() {
-    currentChatKey = computeChatKey();
+    lastChatKey = computeChatKey();
     injectStyle();
     mountUI();
     renderBar();
 
     UI_DOC.addEventListener('keydown', onDocumentKeyDown, true);
 
-    // 监听 body[data-generating] 变化，及时刷新状态并在结束时兜底调度
+    // 监听 body[data-generating] 变化：确认派发受理 + 生成结束兜底调度
     bodyObserver = new UI_WINDOW.MutationObserver(() => {
+      const generating = isGenerating();
+      if (generating && activeDispatch) {
+        confirmActiveDispatch();
+      }
       renderBar();
-      if (!isGenerating()) {
+      if (!generating) {
         const state = getState();
-        if (!state.paused && state.items.length > 0 && !isDispatching && dispatchTimer === null) {
+        if (!state.paused && state.items.length > 0 && !activeDispatch && dispatchTimer === null) {
           scheduleDispatch(DISPATCH_DELAY_MS);
         }
       }
@@ -660,14 +736,19 @@
       attributeFilter: ['data-generating'],
     });
 
-    eventOn(tavern_events.MESSAGE_SENT, () => {
-      if (pendingDraftRestore) {
-        restoreSavedDraftIfUnchanged();
-      }
+    eventOn(tavern_events.GENERATION_AFTER_COMMANDS, () => {
+      if (activeDispatch) confirmActiveDispatch();
     });
     eventOn(tavern_events.GENERATION_STARTED, () => {
-      cancelDispatchTimer();
+      if (dispatchTimer !== null) {
+        clearTimeout(dispatchTimer);
+        dispatchTimer = null;
+      }
+      if (activeDispatch) confirmActiveDispatch();
       renderBar();
+    });
+    eventOn(tavern_events.MESSAGE_SENT, () => {
+      if (activeDispatch) confirmActiveDispatch();
     });
     eventOn(tavern_events.GENERATION_ENDED, handleGenerationEnded);
     eventOn(tavern_events.GENERATION_STOPPED, handleGenerationStopped);
@@ -677,8 +758,8 @@
   }
 
   function destroy() {
-    cancelDispatchTimer();
-    cancelVerifyTimer();
+    clearAllTimers();
+    activeDispatch = null;
     bodyObserver?.disconnect();
     bodyObserver = null;
     UI_DOC.removeEventListener('keydown', onDocumentKeyDown, true);
