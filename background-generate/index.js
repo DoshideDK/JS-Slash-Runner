@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.5';
+  const VERSION = '0.2.6';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -1276,33 +1276,6 @@
     launchBackgroundRegenerate();
   }
 
-  function diagnoseSwipeIntercept() {
-    const ctx = getContext();
-    const mesId = Array.isArray(ctx.chat) ? ctx.chat.length - 1 : -1;
-    const msg = mesId >= 0 ? ctx.chat[mesId] : null;
-    const swipesLen = Array.isArray(msg?.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
-    const curSwipeId = typeof msg?.swipe_id === 'number' ? msg.swipe_id : 0;
-    return {
-      singleReady: isSingleCharChatReady(),
-      popupOpen: isPopupOpen(),
-      nativeBusy: isNativeBusy(),
-      prepping: isPreppingPrompt(),
-      chatLen: ctx.chat?.length ?? 0,
-      mesId,
-      isUser: msg?.is_user,
-      isSystem: msg?.is_system,
-      tainted: ctx.chatMetadata?.tainted,
-      curSwipeId,
-      swipesLen,
-      domLastMesId: $('#chat .mes.last_mes').attr('mesid'),
-      activeTag: UI_DOC.activeElement?.tagName,
-      taValLen: String($('#send_textarea').val() ?? '').length,
-      charPopupVis: $('#character_popup').is(':visible'),
-      chatPopupVis: $('#shadow_select_chat_popup').is(':visible'),
-      tasksCount: getActiveTasks().length,
-    };
-  }
-
   function hasExistingNextSwipe() {
     const ctx = getContext();
     if (!Array.isArray(ctx.chat) || ctx.chat.length === 0) return false;
@@ -1410,8 +1383,6 @@
             } else if (hasExistingNextSwipe()) {
               ignoreSyntheticSwipeRightUntil = Date.now() + 200;
               $('.swipe_right:last').trigger('click');
-            } else {
-              console.warn(LOG, '[诊断] prep 后 ArrowRight 既未拦截也无下一条已有 Swipe:', diagnoseSwipeIntercept());
             }
           } else {
             $('.swipe_left:last').trigger('click');
@@ -1425,8 +1396,6 @@
         if (mesId === -1) {
           if (hasExistingNextSwipe()) {
             ignoreSyntheticSwipeRightUntil = Date.now() + 200;
-          } else {
-            console.warn(LOG, '[诊断] ArrowRight 未拦截:', diagnoseSwipeIntercept());
           }
           return;
         }
