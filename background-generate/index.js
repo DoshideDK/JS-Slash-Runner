@@ -58,6 +58,11 @@
 
   /** 串行化 prompt 组装阶段（几十毫秒），防止连点并发 Swipe 时临时修改 chat[] 冲突 */
   let prepChain = Promise.resolve();
+  let prepActiveCount = 0;
+
+  function isPreppingPrompt() {
+    return prepActiveCount > 0;
+  }
 
   /** 正在准备启动的任务数，防止快速连点触发重复发送 */
   let isSendStarting = false;
@@ -248,9 +253,13 @@
   }
 
   function serializePrep(fn) {
+    prepActiveCount += 1;
     const next = prepChain.then(fn, fn);
-    prepChain = next.catch(() => {});
-    return next;
+    const done = next.finally(() => {
+      prepActiveCount = Math.max(0, prepActiveCount - 1);
+    });
+    prepChain = done.catch(() => {});
+    return done;
   }
 
   // ==================== 状态同步与队列桥接 ====================
@@ -958,6 +967,14 @@
   }
 
   async function launchBackgroundSwipe(mesId) {
+    // 若当前正处于前一次发送/重生成的几十毫秒 prompt 组装窗口（chat[] 临时弹出），先等其恢复再读取与预留槽位
+    if (isPreppingPrompt()) {
+      await prepChain;
+      const latestMesId = getInterceptableLastSwipeMesId();
+      if (latestMesId === -1) return;
+      mesId = latestMesId;
+    }
+
     if (!isSingleCharChatReady()) return;
 
     const ctx = getContext();
@@ -997,6 +1014,31 @@
       model: ctx.getChatCompletionModel?.() || '',
     };
 
+    const task = {
+      id: generationId,
+      mode: 'swipe',
+      chatKey,
+      avatarUrl: ch.avatar,
+      chName: ch.name,
+      fileName,
+      targetMesId: mesId,
+      swipeIndex: newSwipeIndex,
+      startedAt,
+      text: '',
+      reasoning: '',
+      reasoningStartedAt: null,
+      reasoningFinishedAt: null,
+      status: 'preparing',
+      lastRenderAt: 0,
+      renderTimer: null,
+      userText: '',
+    };
+
+    // 同步注册任务，避免任何 await 间隙被误判为空闲
+    tasks.set(generationId, task);
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
     // 使用原生 addOneMessage({ type: 'swipe', forceId }) 原地刷新消息体、swipeid 与右下角计数，避免各步骤互相吞错
     let rerenderedViaAddOne = false;
     try {
@@ -1018,31 +1060,6 @@
       // 忽略
     }
     refreshSwipeUI(ctx, mesId);
-    await ctx.saveChat();
-
-    const task = {
-      id: generationId,
-      mode: 'swipe',
-      chatKey,
-      avatarUrl: ch.avatar,
-      chName: ch.name,
-      fileName,
-      targetMesId: mesId,
-      swipeIndex: newSwipeIndex,
-      startedAt,
-      text: '',
-      reasoning: '',
-      reasoningStartedAt: null,
-      reasoningFinishedAt: null,
-      status: 'preparing',
-      lastRenderAt: 0,
-      renderTimer: null,
-      userText: '',
-    };
-
-    tasks.set(generationId, task);
-    notifyBridgeState(chatKey);
-    renderCapsule();
 
     let genPromise;
     try {
@@ -1128,6 +1145,12 @@
 
     notifyBridgeState(chatKey);
     renderCapsule();
+
+    enqueueWrite(chatKey, async () => {
+      if (computeCurrentChatKey() === chatKey) {
+        await getContext().saveChat();
+      }
+    });
 
     finalizeGenerationPromise(task, genPromise);
   }
@@ -1341,28 +1364,6 @@
     const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
     chatArr[lastIdx] = freshAiMsg;
 
-    let rerenderedViaAddOne = false;
-    try {
-      ctx.addOneMessage(freshAiMsg, { type: 'swipe', forceId: lastIdx, scroll: true, showSwipes: true });
-      rerenderedViaAddOne = true;
-    } catch (_) {
-      // 回退
-    }
-    if (!rerenderedViaAddOne) {
-      try {
-        ctx.updateMessageBlock?.(lastIdx, freshAiMsg, { rerenderMessage: true });
-      } catch (_) {
-        $(`#chat .mes[mesid="${lastIdx}"] .mes_text`).html('...');
-      }
-    }
-    try {
-      ctx.updateReasoningUI?.(lastIdx, { reset: true });
-    } catch (_) {
-      // 忽略
-    }
-    refreshSwipeUI(ctx, lastIdx);
-    await ctx.saveChat();
-
     const task = {
       id: generationId,
       mode: 'regenerate',
@@ -1383,9 +1384,31 @@
       userText: '',
     };
 
+    // 同步注册任务，避免任何 await 间隙被重复触发重生成
     tasks.set(generationId, task);
     notifyBridgeState(chatKey);
     renderCapsule();
+
+    let rerenderedViaAddOne = false;
+    try {
+      ctx.addOneMessage(freshAiMsg, { type: 'swipe', forceId: lastIdx, scroll: true, showSwipes: true });
+      rerenderedViaAddOne = true;
+    } catch (_) {
+      // 回退
+    }
+    if (!rerenderedViaAddOne) {
+      try {
+        ctx.updateMessageBlock?.(lastIdx, freshAiMsg, { rerenderMessage: true });
+      } catch (_) {
+        $(`#chat .mes[mesid="${lastIdx}"] .mes_text`).html('...');
+      }
+    }
+    try {
+      ctx.updateReasoningUI?.(lastIdx, { reset: true });
+    } catch (_) {
+      // 忽略
+    }
+    refreshSwipeUI(ctx, lastIdx);
 
     let genPromise;
     try {
@@ -1467,6 +1490,11 @@
 
     notifyBridgeState(chatKey);
     renderCapsule();
+    enqueueWrite(chatKey, async () => {
+      if (computeCurrentChatKey() === chatKey) {
+        await getContext().saveChat();
+      }
+    });
     finalizeGenerationPromise(task, genPromise);
   }
 
@@ -1545,20 +1573,43 @@
       return;
     }
 
-      // 2. 键盘右箭头末尾新建 Swipe（对齐 RossAscends-mods.js，避免 .trigger('click') 绕过捕获监听）
-    if (e.key === 'ArrowRight' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // 2. 键盘左右箭头（在 prompt 组装的 ~30ms 窗口内延迟执行，防止原生 swipe() 读到临时 pop 后的 chat[] 导致 swipeState 卡死）
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       if (isInputElementFocused()) return;
       if (String($('#send_textarea').val() ?? '') !== '') return;
       if ($('#character_popup').is(':visible')) return;
       if ($('#shadow_select_chat_popup').is(':visible')) return;
       if (UI_DOC.body.classList.contains('nGY2_body_scrollbar')) return;
 
-      const mesId = getInterceptableLastSwipeMesId();
-      if (mesId === -1) return;
+      if (isPreppingPrompt()) {
+        const key = e.key;
+        const originChatKey = computeCurrentChatKey();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        prepChain.finally(() => {
+          if (destroyed || computeCurrentChatKey() !== originChatKey) return;
+          if (key === 'ArrowRight') {
+            const mesId = getInterceptableLastSwipeMesId();
+            if (mesId !== -1) {
+              launchBackgroundSwipe(mesId);
+            } else {
+              $('.swipe_right:last').trigger('click');
+            }
+          } else {
+            $('.swipe_left:last').trigger('click');
+          }
+        });
+        return;
+      }
 
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      launchBackgroundSwipe(mesId);
+      if (e.key === 'ArrowRight') {
+        const mesId = getInterceptableLastSwipeMesId();
+        if (mesId === -1) return;
+
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        launchBackgroundSwipe(mesId);
+      }
     }
   }
 
@@ -1598,13 +1649,40 @@
       }
     }
 
-    // 2. 拦截最后一条 AI 消息的「末尾新建 Swipe」（.last_mes .swipe_right）
+    // 2. 拦截最后一条 AI 消息的「末尾新建 Swipe」（.last_mes .swipe_right / .swipe_left 在 prep 窗口内延迟执行）
     // 仅拦截用户真实点击（e.isTrusted）：键盘 ArrowRight 已在 onDocumentKeyDown 处理；
     // 若拦截非 trusted 点击，会误捕获 RossAscends-mods.js 的 $('.swipe_right:last').trigger('click')，
     // 在 jQuery 刚把 swipe_id 切到最后一条后立刻触发原生 elem.click()，导致划到最后一条时误触发新 roll。
+    const swipeLeft = targetEl.closest('.last_mes .swipe_left');
+    if (swipeLeft && e.isTrusted && isPreppingPrompt()) {
+      const originChatKey = computeCurrentChatKey();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      prepChain.finally(() => {
+        if (destroyed || computeCurrentChatKey() !== originChatKey) return;
+        $('.swipe_left:last').trigger('click');
+      });
+      return;
+    }
+
     const swipeRight = targetEl.closest('.last_mes .swipe_right');
     if (swipeRight) {
       if (!e.isTrusted) return;
+      if (isPreppingPrompt()) {
+        const originChatKey = computeCurrentChatKey();
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        prepChain.finally(() => {
+          if (destroyed || computeCurrentChatKey() !== originChatKey) return;
+          const mesId = getInterceptableLastSwipeMesId();
+          if (mesId !== -1) {
+            launchBackgroundSwipe(mesId);
+          } else {
+            $('.swipe_right:last').trigger('click');
+          }
+        });
+        return;
+      }
       const mesEl = swipeRight.closest('.mes');
       if (!mesEl) return;
       const mesId = Number(mesEl.getAttribute('mesid'));
