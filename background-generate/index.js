@@ -14,6 +14,18 @@
   'use strict';
 
   const LOG = '[后台生成]';
+  const VERSION = '0.2.0';
+  const LOADED_REF = (() => {
+    try {
+      const m = String(import.meta.url || '').match(/@([^/]+)\//);
+      if (!m) return '';
+      const ref = m[1];
+      return /^[0-9a-f]{10,}$/i.test(ref) ? ref.slice(0, 7) : ref;
+    } catch (_) {
+      return '';
+    }
+  })();
+  const VERSION_TAG = LOADED_REF ? `v${VERSION} · ${LOADED_REF}` : `v${VERSION}`;
   const UI_WINDOW = window.parent || window;
   const UI_DOC = UI_WINDOW.document;
 
@@ -1572,6 +1584,18 @@
         border-bottom: 1px solid rgba(255, 255, 255, 0.1);
         font-weight: 600;
       }
+      #${PANEL_ID} .bg-panel-title {
+        display: inline-flex;
+        align-items: baseline;
+        gap: 6px;
+        min-width: 0;
+      }
+      #${PANEL_ID} .bg-ver-tag {
+        font-size: 10px;
+        font-weight: 400;
+        opacity: 0.55;
+        font-family: monospace;
+      }
       #${PANEL_ID} .bg-head-actions {
         display: flex;
         align-items: center;
@@ -1908,7 +1932,10 @@
 
     $panel.addClass('bg-open').html(`
       <div class="bg-panel-head">
-        <span>后台生成${active.length > 0 ? ` (${active.length})` : ''}</span>
+        <span class="bg-panel-title">
+          <span>后台生成${active.length > 0 ? ` (${active.length})` : ''}</span>
+          <span class="bg-ver-tag" title="当前加载版本与 CDN 引用">${escapeHtml(VERSION_TAG)}</span>
+        </span>
         <span class="bg-head-actions">${headActions.join('')}</span>
       </div>
       ${bodyHtml}
@@ -1929,7 +1956,7 @@
 
     notifyBridgeState(computeCurrentChatKey());
     renderCapsule();
-    console.log(LOG, '已加载');
+    console.log(LOG, `已加载 (${VERSION_TAG})`);
   }
 
   function destroy() {
