@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.7';
+  const VERSION = '0.3.0';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -90,6 +90,85 @@
   /** 仅在我们主动放行 ArrowRight 做「已有 Swipe 翻页」后的短窗口内忽略 jQuery 合成 click */
   let ignoreSyntheticSwipeRightUntil = 0;
 
+  // ==================== SillyTavern 原生模块桥接 ====================
+
+  let nativeModulesPromise = null;
+
+  function loadNativeModules() {
+    if (!nativeModulesPromise) {
+      nativeModulesPromise = (async () => {
+        const parentImport = UI_WINDOW.Function('url', 'return import(url)');
+        const base = UI_WINDOW.location.href;
+        const resolveUrl = rel => new URL(rel, base).href;
+
+        const [
+          scriptMod,
+          openaiMod,
+          regexMod,
+          reasoningMod,
+          wiMod,
+          anMod,
+          extMod,
+          constMod,
+          powerMod,
+        ] = await Promise.all([
+          parentImport(resolveUrl('./script.js')),
+          parentImport(resolveUrl('./scripts/openai.js')),
+          parentImport(resolveUrl('./scripts/extensions/regex/engine.js')),
+          parentImport(resolveUrl('./scripts/reasoning.js')),
+          parentImport(resolveUrl('./scripts/world-info.js')),
+          parentImport(resolveUrl('./scripts/authors-note.js')),
+          parentImport(resolveUrl('./scripts/extensions.js')),
+          parentImport(resolveUrl('./scripts/constants.js')),
+          parentImport(resolveUrl('./scripts/power-user.js')),
+        ]);
+
+        return {
+          // script.js
+          sendMessageAsUser: scriptMod.sendMessageAsUser,
+          cleanUpMessage: scriptMod.cleanUpMessage,
+          getBiasStrings: scriptMod.getBiasStrings,
+          baseChatReplace: scriptMod.baseChatReplace,
+          parseMesExamples: scriptMod.parseMesExamples,
+          getMaxPromptTokens: scriptMod.getMaxPromptTokens,
+          getExtensionPromptRoleByName: scriptMod.getExtensionPromptRoleByName,
+          extension_prompt_types: scriptMod.extension_prompt_types,
+          // openai.js
+          setOpenAIMessages: openaiMod.setOpenAIMessages,
+          setOpenAIMessageExamples: openaiMod.setOpenAIMessageExamples,
+          prepareOpenAIMessages: openaiMod.prepareOpenAIMessages,
+          sendOpenAIRequest: openaiMod.sendOpenAIRequest,
+          // regex
+          getRegexedString: regexMod.getRegexedString,
+          regex_placement: regexMod.regex_placement,
+          // reasoning
+          PromptReasoning: reasoningMod.PromptReasoning,
+          extractReasoningFromData: reasoningMod.extractReasoningFromData,
+          extractReasoningSignatureFromData: reasoningMod.extractReasoningSignatureFromData,
+          parseReasoningFromString: reasoningMod.parseReasoningFromString,
+          // world-info
+          getWorldInfoPrompt: wiMod.getWorldInfoPrompt,
+          wi_anchor_position: wiMod.wi_anchor_position,
+          getWorldInfoIncludeNames: () => wiMod.world_info_include_names,
+          // authors-note
+          setFloatingPrompt: anMod.setFloatingPrompt,
+          anMetadataKeys: anMod.metadata_keys,
+          NOTE_MODULE_NAME: anMod.NOTE_MODULE_NAME,
+          getShouldWIAddPrompt: () => anMod.shouldWIAddPrompt,
+          // extensions
+          runGenerationInterceptors: extMod.runGenerationInterceptors,
+          // constants & power-user
+          inject_ids: constMod.inject_ids,
+          persona_description_positions: powerMod.persona_description_positions,
+        };
+      })().catch(err => {
+        nativeModulesPromise = null;
+        throw err;
+      });
+    }
+    return nativeModulesPromise;
+  }
+
   // ==================== 基础工具 ====================
 
   function getContext() {
@@ -158,11 +237,6 @@
     if (mode === 2 || mode === 'enabled') return true;
     const isMob = typeof ctx.isMobile === 'function' ? ctx.isMobile() : false;
     return !isMob;
-  }
-
-  function isStreamingEnabled() {
-    const ctx = getContext();
-    return Boolean(ctx.chatCompletionSettings?.stream_openai);
   }
 
   function hasPendingFileAttachment() {
@@ -366,17 +440,6 @@
 
   // ==================== 消息对象与 DOM 渲染 ====================
 
-  function buildUserMessage(ctx, text) {
-    return {
-      name: ctx.name1,
-      is_user: true,
-      is_system: false,
-      send_date: ctx.humanizedDateTime(),
-      mes: text,
-      extra: {},
-    };
-  }
-
   function buildAiPlaceholder(ctx, ch, startedAt) {
     const sendDate = ctx.humanizedDateTime();
     const genStarted = new Date(startedAt).toISOString();
@@ -465,6 +528,9 @@
         swipeInfo.extra.reasoning_duration = reasoningDuration;
       }
     }
+    if (task.reasoningSignature) {
+      swipeInfo.extra.reasoning_signature = task.reasoningSignature;
+    }
     if (isFinal) {
       const finishedIso = new Date().toISOString();
       swipeInfo.gen_finished = finishedIso;
@@ -485,6 +551,9 @@
       if (reasoningDuration !== null) {
         msg.extra.reasoning_duration = reasoningDuration;
       }
+    }
+    if (task.reasoningSignature) {
+      msg.extra.reasoning_signature = task.reasoningSignature;
     }
     if (isFinal) {
       msg.gen_finished = new Date().toISOString();
@@ -573,11 +642,34 @@
 
       // 情况 1：落盘时仍在目标聊天且目标楼层仍在内存中 -> 直接更新内存并调用原生 saveChat()
       if (computeCurrentChatKey() === task.chatKey && ctx.chat?.[task.targetMesId]) {
+        const genType = task.mode === 'swipe' ? 'swipe' : task.mode === 'regenerate' ? 'regenerate' : 'normal';
         applyTaskProgressToLiveChat(task, { isFinal: true });
+        if (!wasStopped) {
+          try {
+            await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, task.targetMesId, genType);
+          } catch (_) {
+            // 忽略扩展回调异常
+          }
+          // 若扩展在 MESSAGE_RECEIVED 中修改了当前消息内容，保留其修改并重新渲染
+          const liveMsg = ctx.chat?.[task.targetMesId];
+          if (liveMsg && liveMsg.swipe_id === task.swipeIndex) {
+            if (typeof liveMsg.mes === 'string' && liveMsg.mes !== task.text) {
+              task.text = liveMsg.mes;
+              if (Array.isArray(liveMsg.swipes)) {
+                liveMsg.swipes[task.swipeIndex] = liveMsg.mes;
+              }
+            }
+            try {
+              ctx.updateMessageBlock(task.targetMesId, liveMsg, { rerenderMessage: true });
+            } catch (_) {
+              // 忽略
+            }
+          }
+        }
         await ctx.saveChat();
         if (!wasStopped) {
           try {
-            await ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, task.targetMesId);
+            await ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, task.targetMesId, genType);
           } catch (_) {
             // 忽略扩展回调异常
           }
@@ -659,6 +751,9 @@
               swipeInfo.extra.reasoning_duration = reasoningDuration;
             }
           }
+          if (task.reasoningSignature) {
+            swipeInfo.extra.reasoning_signature = task.reasoningSignature;
+          }
 
           if (msg.swipe_id === task.swipeIndex) {
             msg.mes = finalText;
@@ -669,6 +764,9 @@
               if (reasoningDuration !== null) {
                 msg.extra.reasoning_duration = reasoningDuration;
               }
+            }
+            if (task.reasoningSignature) {
+              msg.extra.reasoning_signature = task.reasoningSignature;
             }
           }
 
@@ -765,9 +863,9 @@
     task.status = 'stopped';
     clearTaskRenderTimer(task);
     try {
-      stopGenerationById(generationId);
+      task.abortController?.abort('用户中止后台生成');
     } catch (err) {
-      console.warn(LOG, 'stopGenerationById 失败:', err);
+      console.warn(LOG, '中止任务失败:', err);
     }
     notifyBridgeState(task.chatKey);
     renderCapsule();
@@ -786,26 +884,246 @@
     }
   }
 
-  // ==================== 核心：发起后台发送 & 后台 Swipe ====================
+  // ==================== 核心：SillyTavern 原生 Prompt 组装与后台请求 ====================
 
-  function waitForGenerationStarted(generationId, timeoutMs = 15000) {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const timer = UI_WINDOW.setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        stopper?.stop?.();
-        reject(new Error('等待生成启动超时'));
-      }, timeoutMs);
+  function flushWIInjections(ctx, native) {
+    const depthPrefix = native.inject_ids.CUSTOM_WI_DEPTH;
+    const outletPrefix = native.inject_ids.CUSTOM_WI_OUTLET('');
+    for (const key of Object.keys(ctx.extensionPrompts || {})) {
+      if (key.startsWith(depthPrefix) || key.startsWith(outletPrefix)) {
+        delete ctx.extensionPrompts[key];
+      }
+    }
+  }
 
-      const stopper = eventOn(iframe_events.GENERATION_STARTED, startedId => {
-        if (startedId !== generationId || settled) return;
-        settled = true;
-        UI_WINDOW.clearTimeout(timer);
-        stopper?.stop?.();
-        resolve();
+  function addPersonaDescriptionExtensionPrompt(ctx, native) {
+    const INJECT_TAG = 'PERSONA_DESCRIPTION';
+    const powerUser = ctx.powerUserSettings;
+    const posEnum = native.persona_description_positions;
+    ctx.setExtensionPrompt(INJECT_TAG, '', native.extension_prompt_types.IN_PROMPT, 0);
+
+    if (!powerUser?.persona_description || powerUser.persona_description_position === posEnum.NONE) {
+      return;
+    }
+
+    const promptPositions = [posEnum.BOTTOM_AN, posEnum.TOP_AN];
+    if (promptPositions.includes(powerUser.persona_description_position) && native.getShouldWIAddPrompt()) {
+      const originalAN = ctx.extensionPrompts?.[native.NOTE_MODULE_NAME]?.value ?? '';
+      const anWithDesc =
+        powerUser.persona_description_position === posEnum.TOP_AN
+          ? `${powerUser.persona_description}\n${originalAN}`
+          : `${originalAN}\n${powerUser.persona_description}`;
+      const metaKeys = native.anMetadataKeys;
+      ctx.setExtensionPrompt(
+        native.NOTE_MODULE_NAME,
+        anWithDesc,
+        ctx.chatMetadata[metaKeys.position],
+        ctx.chatMetadata[metaKeys.depth],
+        ctx.extensionSettings?.note?.allowWIScan,
+        ctx.chatMetadata[metaKeys.role],
+      );
+    }
+
+    if (powerUser.persona_description_position === posEnum.AT_DEPTH) {
+      ctx.setExtensionPrompt(
+        INJECT_TAG,
+        powerUser.persona_description,
+        native.extension_prompt_types.IN_CHAT,
+        powerUser.persona_description_depth,
+        true,
+        powerUser.persona_description_role,
+      );
+    }
+  }
+
+  /**
+   * 100% 复用 SillyTavern 原生管线组装 Chat Completion Prompt（dryRun = false）：
+   * 调用前仅临时弹出末尾 AI 占位楼层，保留完整用户消息在 ctx.chat 中，
+   * 确保 {{lastUserMessage}}、所有宏、正则深度、世界书、扩展拦截器与原生完全一致。
+   */
+  async function buildNativePrompt(ctx, native, genType, textareaText) {
+    const ch = ctx.characters[ctx.characterId];
+    await ctx.eventSource.emit(ctx.eventTypes.GENERATION_STARTED, genType, {}, false);
+    await ctx.eventSource.emit(ctx.eventTypes.GENERATION_AFTER_COMMANDS, genType, {}, false);
+
+    const { promptBias } = native.getBiasStrings(textareaText, genType);
+    const {
+      description,
+      personality,
+      persona,
+      scenario,
+      mesExamples,
+      system,
+      jailbreak,
+      charDepthPrompt,
+      creatorNotes,
+    } = ctx.getCharacterCardFields();
+
+    // 角色卡深度提示词 (DEPTH_PROMPT)
+    const depthPromptText = charDepthPrompt || '';
+    const depthPromptDepth = ch?.data?.extensions?.depth_prompt?.depth ?? 4;
+    const depthPromptRole = native.getExtensionPromptRoleByName(ch?.data?.extensions?.depth_prompt?.role ?? 'system');
+    ctx.setExtensionPrompt(
+      native.inject_ids.DEPTH_PROMPT,
+      depthPromptText,
+      native.extension_prompt_types.IN_CHAT,
+      depthPromptDepth,
+      ctx.extensionSettings?.note?.allowWIScan,
+      depthPromptRole,
+    );
+
+    if (ctx.chat.length) {
+      ctx.chat[0].mes = ctx.substituteParams(ctx.chat[0].mes);
+    }
+
+    // 构建 coreChat（ctx.chat 此刻已不含末尾 AI 占位，保留全部历史与最新用户消息）
+    const canUseTools = Boolean(ctx.ToolManager?.isToolCallingSupported?.());
+    let coreChat = ctx.chat.filter(
+      x => !x.is_system || (canUseTools && Array.isArray(x.extra?.tool_invocations)),
+    );
+
+    coreChat = coreChat.map((chatItem, index) => {
+      const regexType = chatItem.is_user ? native.regex_placement.USER_INPUT : native.regex_placement.AI_OUTPUT;
+      const depth = coreChat.length - index - 1;
+      let regexedMessage = native.getRegexedString(chatItem.mes, regexType, {
+        isPrompt: true,
+        depth,
       });
+
+      const titles = [];
+      if (chatItem?.extra?.append_title && chatItem?.extra?.title) {
+        titles.push(chatItem.extra.title);
+      }
+      if (Array.isArray(chatItem?.extra?.media)) {
+        for (const mediaItem of chatItem.extra.media) {
+          if (mediaItem?.title && mediaItem?.append_title) {
+            titles.push(mediaItem.title);
+          }
+        }
+      }
+      if (titles.length > 0) {
+        regexedMessage = `${regexedMessage}\n\n${titles.join('\n\n')}`;
+      }
+
+      return {
+        ...chatItem,
+        mes: regexedMessage,
+        index,
+      };
     });
+
+    // 历史思考过程回灌（PromptReasoning）
+    const promptReasoning = new native.PromptReasoning();
+    for (let i = coreChat.length - 1; i >= 0; i--) {
+      const depth = coreChat.length - i - 1;
+      coreChat[i] = {
+        ...coreChat[i],
+        mes: promptReasoning.addToMessage(
+          coreChat[i].mes,
+          native.getRegexedString(String(coreChat[i].extra?.reasoning ?? ''), native.regex_placement.REASONING, {
+            isPrompt: true,
+            depth,
+          }),
+          false,
+          coreChat[i].extra?.reasoning_duration,
+        ),
+      };
+      if (promptReasoning.isLimitReached()) {
+        break;
+      }
+    }
+
+    const thisMaxContext = native.getMaxPromptTokens();
+    const aborted = await native.runGenerationInterceptors(coreChat, thisMaxContext, genType);
+    if (aborted) {
+      throw new Error('生成被扩展拦截器取消');
+    }
+
+    // 对话示例 + 作者注释 + 世界书扫描
+    const mesExamplesArray = native.parseMesExamples(mesExamples, false);
+    native.setFloatingPrompt();
+
+    const includeNames = native.getWorldInfoIncludeNames();
+    const chatForWI = coreChat.map(x => (includeNames ? `${x.name}: ${x.mes}` : x.mes)).reverse();
+    const validTriggers = ['normal', 'continue', 'impersonate', 'swipe', 'regenerate', 'quiet'];
+    const globalScanData = {
+      personaDescription: persona,
+      characterDescription: description,
+      characterPersonality: personality,
+      characterDepthPrompt: charDepthPrompt,
+      scenario,
+      creatorNotes,
+      trigger: validTriggers.includes(genType) ? genType : 'normal',
+    };
+    const { worldInfoBefore, worldInfoAfter, worldInfoExamples, worldInfoDepth, outletEntries } =
+      await native.getWorldInfoPrompt(chatForWI, thisMaxContext, false, globalScanData);
+
+    for (const example of worldInfoExamples || []) {
+      if (!example?.content?.length) continue;
+      const formattedExample = native.baseChatReplace(example.content);
+      const cleanedExample = native.parseMesExamples(formattedExample, false);
+      if (example.position === native.wi_anchor_position.before) {
+        mesExamplesArray.unshift(...cleanedExample);
+      } else {
+        mesExamplesArray.push(...cleanedExample);
+      }
+    }
+
+    flushWIInjections(ctx, native);
+    if (Array.isArray(worldInfoDepth)) {
+      worldInfoDepth.forEach(entry => {
+        const joinedEntries = entry.entries.join('\n');
+        ctx.setExtensionPrompt(
+          native.inject_ids.CUSTOM_WI_DEPTH_ROLE(entry.depth, entry.role),
+          joinedEntries,
+          native.extension_prompt_types.IN_CHAT,
+          entry.depth,
+          false,
+          entry.role,
+        );
+      });
+    }
+    if (outletEntries && typeof outletEntries === 'object') {
+      Object.entries(outletEntries).forEach(([key, value]) => {
+        ctx.setExtensionPrompt(
+          native.inject_ids.CUSTOM_WI_OUTLET(key),
+          value.join('\n'),
+          native.extension_prompt_types.NONE,
+          0,
+        );
+      });
+    }
+
+    addPersonaDescriptionExtensionPrompt(ctx, native);
+
+    const oaiMessages = native.setOpenAIMessages(coreChat);
+    const oaiMessageExamples = native.setOpenAIMessageExamples(mesExamplesArray);
+
+    const [prompt] = await native.prepareOpenAIMessages(
+      {
+        name2: ctx.name2,
+        charDescription: description,
+        charPersonality: personality,
+        scenario,
+        worldInfoBefore,
+        worldInfoAfter,
+        extensionPrompts: ctx.extensionPrompts,
+        bias: promptBias,
+        type: genType,
+        quietPrompt: '',
+        quietImage: null,
+        cyclePrompt: '',
+        systemPromptOverride: system,
+        jailbreakPromptOverride: jailbreak,
+        messages: oaiMessages,
+        messageExamples: oaiMessageExamples,
+      },
+      false,
+    );
+
+    const generateData = { prompt };
+    await ctx.eventSource.emit(ctx.eventTypes.GENERATE_AFTER_DATA, generateData, false);
+    return generateData.prompt;
   }
 
   function rerenderMessageInPlace(ctx, mesId, msg, { scroll = false } = {}) {
@@ -832,17 +1150,28 @@
   }
 
   /**
-   * 统一后台生成引擎：send / regenerate / swipe 三种入口全部走同一套算法：
+   * 统一后台生成引擎：send / regenerate / swipe 三种入口全部走 SillyTavern 原生管线：
    * 1. 若有前置 prompt 准备窗口正在执行，先等待其恢复 chat[]
-   * 2. 同步把占位 AI 楼层 / 新 Swipe 槽位写入 chat[] 并刷新 DOM，同时立即注册任务
-   * 3. 统一在 serializePrep 中临时弹出末尾 AI（及其前一条纯用户消息）组装 Prompt 并等待 js_generation_started
-   * 4. 恢复 chat[] 后异步落盘占位，交由 finalizeGenerationPromise 接管流式与最终写回
+   * 2. send 模式通过原生 sendMessageAsUser() 写入用户消息（吃全 USER_INPUT 正则/宏/事件），
+   *    并写入占位 AI 楼层 / 新 Swipe 槽位，立即注册任务
+   * 3. 在 serializePrep 中仅临时弹出末尾 AI 占位（绝不弹出用户消息！），调用 buildNativePrompt 组装原生 Prompt
+   * 4. 恢复 chat[] 后异步落盘占位，并直接通过原生 sendOpenAIRequest 后台流式/非流式拉取，
+   *    结束时通过原生 cleanUpMessage（吃全 AI_OUTPUT 正则/停止词）后写回
    */
   async function startBackgroundTask({ mode, userText = "", mesId = -1 }) {
     if (isPreppingPrompt()) {
       await prepChain;
     }
     if (!isSingleCharChatReady()) return;
+
+    let native;
+    try {
+      native = await loadNativeModules();
+    } catch (err) {
+      console.error(LOG, '加载 SillyTavern 原生模块失败:', err);
+      toastr.error(`后台生成初始化失败：${err?.message || err}`, '后台生成');
+      return;
+    }
 
     const ctx = getContext();
     const ch = ctx.characters[ctx.characterId];
@@ -879,42 +1208,52 @@
       mesId = latestMesId;
     }
 
-    const hasUserText = mode === "send" && Boolean(String(userText ?? "").trim());
+    const genType = mode === "swipe" ? "swipe" : mode === "regenerate" ? "regenerate" : "normal";
+    const rawUserText = mode === "send" ? String(userText ?? "") : "";
+    const hasUserText = mode === "send" && Boolean(rawUserText.trim());
     const startedAt = Date.now();
-    const useStream = isStreamingEnabled();
     const generationId = `bg_${mode}_${ctx.uuidv4()}`;
     const $ta = $("#send_textarea");
 
     let targetMesId = -1;
     let swipeIndex = 0;
 
-    // 阶段 1：同步更新 chat[] 与 DOM（所有模式完成后，ctx.chat[targetMesId] 都是末尾目标 AI 楼层）
+    // 阶段 1：写入用户消息（原生 sendMessageAsUser）与 AI 占位楼层
     if (mode === "send") {
       if (isSendStarting) return;
       isSendStarting = true;
 
-      if (hasUserText) {
-        $ta.val("");
-        $ta[0]?.dispatchEvent(new UI_WINDOW.Event("input", { bubbles: true }));
+      try {
+        const sendIfEmpty = String(ctx.chatCompletionSettings?.send_if_empty ?? "").trim();
+        const { messageBias } = native.getBiasStrings(rawUserText, "normal");
 
-        const userMsg = buildUserMessage(ctx, userText);
-        chatArr.push(userMsg);
-        const userMesId = chatArr.length - 1;
-        ctx.addOneMessage(userMsg, { forceId: userMesId, scroll: true });
-        try {
-          ctx.eventSource.emit(ctx.eventTypes.MESSAGE_SENT, userMesId);
-        } catch (_) {
-          // 忽略
+        if (hasUserText) {
+          $ta.val("");
+          $ta[0]?.dispatchEvent(new UI_WINDOW.Event("input", { bubbles: true }));
+          await native.sendMessageAsUser(rawUserText, messageBias);
+        } else if (sendIfEmpty) {
+          await native.sendMessageAsUser(sendIfEmpty, messageBias);
         }
-      }
 
-      const aiMsg = buildAiPlaceholder(ctx, ch, startedAt);
-      chatArr.push(aiMsg);
-      targetMesId = chatArr.length - 1;
-      swipeIndex = 0;
-      ctx.addOneMessage(aiMsg, { forceId: targetMesId, scroll: true });
-      refreshSwipeUI(ctx, targetMesId);
-      ctx.scrollChatToBottom?.();
+        // 若 sendMessageAsUser 异步期间切换了聊天，放弃创建占位
+        if (computeCurrentChatKey() !== chatKey) {
+          return;
+        }
+
+        const aiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+        chatArr.push(aiMsg);
+        targetMesId = chatArr.length - 1;
+        swipeIndex = 0;
+        ctx.addOneMessage(aiMsg, { forceId: targetMesId, scroll: true });
+        refreshSwipeUI(ctx, targetMesId);
+        ctx.scrollChatToBottom?.();
+      } catch (err) {
+        console.error(LOG, "发送用户消息失败:", err);
+        toastr.error(`发送失败：${err?.message || err}`, "后台生成");
+        return;
+      } finally {
+        isSendStarting = false;
+      }
     } else if (mode === "regenerate") {
       const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
       chatArr[mesId] = freshAiMsg;
@@ -957,6 +1296,7 @@
     const task = {
       id: generationId,
       mode,
+      genType,
       chatKey,
       avatarUrl: ch.avatar,
       chName: ch.name,
@@ -966,23 +1306,22 @@
       startedAt,
       text: "",
       reasoning: "",
+      reasoningSignature: null,
       reasoningStartedAt: null,
       reasoningFinishedAt: null,
+      abortController: new UI_WINDOW.AbortController(),
       status: "preparing",
       lastRenderAt: 0,
       renderTimer: null,
-      userText: hasUserText ? userText : "",
+      userText: hasUserText ? rawUserText : "",
     };
 
     tasks.set(generationId, task);
-    if (mode === "send") {
-      isSendStarting = false;
-    }
     notifyBridgeState(chatKey);
     renderCapsule();
 
-    // 阶段 3：统一串行组装 Prompt（几十毫秒），然后立刻放行
-    let genPromise;
+    // 阶段 3：统一串行组装原生 Prompt（仅临时弹出末尾 AI 占位，完整保留用户消息在 ctx.chat 中）
+    let promptMessages = null;
     try {
       await serializePrep(async () => {
         const nowCtx = getContext();
@@ -993,61 +1332,11 @@
         }
 
         const poppedAi = liveChat.pop();
-        let poppedUser = null;
-        let promptUserInput = "";
-        let stripEmptyTrailingUser = false;
-
-        const prevMsg = liveChat[liveChat.length - 1];
-        if (prevMsg && prevMsg.is_user && !prevMsg.is_system && !prevMsg.extra?.image) {
-          poppedUser = liveChat.pop();
-          promptUserInput = poppedUser.mes || "";
-        } else if (mode === "send" && !hasUserText) {
-          const sendIfEmpty = String(nowCtx.chatCompletionSettings?.send_if_empty ?? "").trim();
-          promptUserInput = sendIfEmpty;
-          stripEmptyTrailingUser = !sendIfEmpty;
-        } else {
-          stripEmptyTrailingUser = true;
-        }
-
-        let afterDataListener = null;
-        if (stripEmptyTrailingUser) {
-          afterDataListener = data => {
-            if (Array.isArray(data?.prompt) && data.prompt.length > 0) {
-              const lastP = data.prompt[data.prompt.length - 1];
-              if (lastP && lastP.role === "user" && lastP.content === "") {
-                data.prompt.pop();
-              }
-            }
-          };
-          nowCtx.eventSource.once(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
-        }
-
         try {
-          const startedPromise = waitForGenerationStarted(generationId);
-          genPromise = generate({
-            generation_id: generationId,
-            user_input: promptUserInput,
-            should_stream: useStream,
-            should_silence: true,
-            should_return_reasoning: true,
-          });
-
-          await Promise.race([
-            startedPromise,
-            genPromise.then(
-              () => {},
-              err => {
-                throw err;
-              },
-            ),
-          ]);
+          promptMessages = await buildNativePrompt(nowCtx, native, genType, rawUserText);
         } finally {
-          if (afterDataListener) {
-            nowCtx.eventSource.removeListener(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
-          }
-          if (computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat) {
-            if (poppedUser) liveChat.push(poppedUser);
-            if (poppedAi) liveChat.push(poppedAi);
+          if (computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat && poppedAi) {
+            liveChat.push(poppedAi);
           }
         }
 
@@ -1078,7 +1367,7 @@
     notifyBridgeState(chatKey);
     renderCapsule();
 
-    // 阶段 4：异步落盘占位，并接管生成完成与写回
+    // 阶段 4：异步落盘占位，并直接发起原生 OpenAI 后台请求
     enqueueWrite(chatKey, async () => {
       if (isPreppingPrompt()) {
         await prepChain;
@@ -1088,7 +1377,7 @@
       }
     });
 
-    finalizeGenerationPromise(task, genPromise);
+    runNativeBackgroundRequest(task, native, genType, promptMessages);
   }
 
   function launchBackgroundSend(userText) {
@@ -1103,42 +1392,115 @@
     return startBackgroundTask({ mode: "regenerate" });
   }
 
-  function finalizeGenerationPromise(task, genPromise) {
-    Promise.resolve(genPromise)
-      .then(async result => {
-        clearTaskRenderTimer(task);
-        const wasStopped = task.status === 'stopped';
+  function runNativeBackgroundRequest(task, native, genType, promptMessages) {
+    (async () => {
+      if (task.status === 'stopped') {
+        recordRecentTask(task, 'stopped');
+        return;
+      }
 
-        let finalText = '';
-        let finalReasoning = task.reasoning || '';
+      const response = await native.sendOpenAIRequest(genType, promptMessages, task.abortController.signal);
 
-        if (typeof result === 'string') {
-          finalText = result;
-        } else if (result && typeof result === 'object') {
-          finalText = result.content ?? task.text ?? '';
-          if (result.reasoning) {
-            finalReasoning = result.reasoning;
+      if (typeof response === 'function') {
+        // 原生流式 AsyncGenerator
+        for await (const chunk of response()) {
+          if (task.status === 'stopped') break;
+          let rawText = typeof chunk?.text === 'string' ? chunk.text : '';
+          let rawReasoning = typeof chunk?.state?.reasoning === 'string' ? chunk.state.reasoning : '';
+
+          if (chunk?.state?.signature) {
+            task.reasoningSignature = chunk.state.signature;
           }
-        } else {
-          finalText = task.text || '';
-        }
 
-        // 若被手动中止且已有部分流式文本，保留已生成内容；否则保持当前文本
-        if (wasStopped && !finalText && task.text) {
-          finalText = task.text;
-        }
+          if (!rawReasoning && rawText) {
+            try {
+              const parsed = native.parseReasoningFromString(rawText, { strict: false });
+              if (parsed && parsed.reasoning) {
+                rawReasoning = parsed.reasoning;
+                rawText = parsed.content ?? '';
+              }
+            } catch (_) {
+              // 忽略思考块解析异常
+            }
+          }
 
-        await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
-        task.status = wasStopped ? 'stopped' : 'done';
-        recordRecentTask(task, task.status);
-      })
+          if (rawReasoning) {
+            if (!task.reasoningStartedAt) {
+              task.reasoningStartedAt = Date.now();
+            }
+            task.reasoning = rawReasoning;
+          }
+          if (task.reasoningStartedAt && !task.reasoningFinishedAt && rawText) {
+            task.reasoningFinishedAt = Date.now();
+          }
+
+          task.text = rawText;
+          scheduleStreamRender(task);
+        }
+      } else {
+        // 原生非流式 JSON 响应
+        const ctx = getContext();
+        let rawText = ctx.extractMessageFromData(response) || '';
+        let rawReasoning = native.extractReasoningFromData(response, { mainApi: 'openai' }) || '';
+        const sig = native.extractReasoningSignatureFromData(response, { mainApi: 'openai' });
+        if (sig) {
+          task.reasoningSignature = sig;
+        }
+        if (!rawReasoning && rawText) {
+          try {
+            const parsed = native.parseReasoningFromString(rawText, { strict: true });
+            if (parsed && parsed.reasoning) {
+              rawReasoning = parsed.reasoning;
+              rawText = parsed.content ?? '';
+            }
+          } catch (_) {
+            // 忽略
+          }
+        }
+        if (rawReasoning) {
+          task.reasoningStartedAt = task.startedAt;
+          task.reasoningFinishedAt = Date.now();
+          task.reasoning = rawReasoning;
+        }
+        task.text = rawText;
+      }
+
+      clearTaskRenderTimer(task);
+      const wasStopped = task.status === 'stopped';
+
+      // 原生 AI_OUTPUT / REASONING 正则与停止词清理
+      const finalText = task.text
+        ? native.cleanUpMessage({
+            getMessage: task.text,
+            isImpersonate: false,
+            isContinue: false,
+            displayIncompleteSentences: false,
+          })
+        : '';
+      const finalReasoning = task.reasoning
+        ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
+        : '';
+
+      await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
+      task.status = wasStopped ? 'stopped' : 'done';
+      recordRecentTask(task, task.status);
+    })()
       .catch(async err => {
         clearTaskRenderTimer(task);
-        const wasStopped = task.status === 'stopped';
+        const wasStopped = task.status === 'stopped' || err?.name === 'AbortError';
         if (wasStopped) {
-          // 中止导致的 abort：若已有流式内容则落盘保留
+          task.status = 'stopped';
           if (task.text) {
-            await persistTaskResult(task, task.text, task.reasoning || '', { wasStopped: true });
+            const cleanedPartial = native.cleanUpMessage({
+              getMessage: task.text,
+              isImpersonate: false,
+              isContinue: false,
+              displayIncompleteSentences: false,
+            });
+            const cleanedReasoning = task.reasoning
+              ? native.getRegexedString(task.reasoning, native.regex_placement.REASONING)
+              : '';
+            await persistTaskResult(task, cleanedPartial, cleanedReasoning, { wasStopped: true });
           }
           recordRecentTask(task, 'stopped');
           return;
@@ -1155,34 +1517,9 @@
       });
   }
 
-  // ==================== 监听酒馆助手流式事件 ====================
+  // ==================== 监听酒馆聊天切换与 Swipe 事件 ====================
 
   function bindGenerationEvents() {
-    eventStoppers.push(
-      eventOn(iframe_events.STREAM_TOKEN_RECEIVED_FULLY, (fullText, generationId) => {
-        const task = tasks.get(generationId);
-        if (!task || task.status === 'stopped') return;
-        if (task.reasoningStartedAt && !task.reasoningFinishedAt && fullText) {
-          task.reasoningFinishedAt = Date.now();
-        }
-        task.text = fullText;
-        scheduleStreamRender(task);
-      }),
-    );
-
-    // 监听思考过程流式事件（酒馆助手发出 js_reasoning_token_received_fully）
-    eventStoppers.push(
-      eventOn('js_reasoning_token_received_fully', (fullReasoning, generationId) => {
-        const task = tasks.get(generationId);
-        if (!task || task.status === 'stopped' || !fullReasoning) return;
-        if (!task.reasoningStartedAt) {
-          task.reasoningStartedAt = Date.now();
-        }
-        task.reasoning = fullReasoning;
-        scheduleStreamRender(task);
-      }),
-    );
-
     if (tavern_events.MESSAGE_SWIPED) {
       eventStoppers.push(
         eventOn(tavern_events.MESSAGE_SWIPED, swipedMesId => {
@@ -2030,6 +2367,7 @@
 
     notifyBridgeState(computeCurrentChatKey());
     renderCapsule();
+    loadNativeModules().catch(err => console.warn(LOG, '预热原生模块失败:', err));
     console.log(LOG, `已加载 (${VERSION_TAG})`);
   }
 
