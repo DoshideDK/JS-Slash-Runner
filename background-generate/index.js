@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.3';
+  const VERSION = '0.2.4';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -86,6 +86,9 @@
 
   /** 仅用于本次事件解绑 */
   const eventStoppers = [];
+
+  /** 仅在我们主动放行 ArrowRight 做「已有 Swipe 翻页」后的短窗口内忽略 jQuery 合成 click */
+  let ignoreSyntheticSwipeRightUntil = 0;
 
   // ==================== 基础工具 ====================
 
@@ -1405,6 +1408,7 @@
             if (mesId !== -1) {
               launchBackgroundSwipe(mesId);
             } else if (hasExistingNextSwipe()) {
+              ignoreSyntheticSwipeRightUntil = Date.now() + 200;
               $('.swipe_right:last').trigger('click');
             } else {
               console.warn(LOG, '[诊断] prep 后 ArrowRight 既未拦截也无下一条已有 Swipe:', diagnoseSwipeIntercept());
@@ -1419,8 +1423,10 @@
       if (e.key === 'ArrowRight') {
         const mesId = getInterceptableLastSwipeMesId();
         if (mesId === -1) {
-          if (isChatBusy(computeCurrentChatKey()) && !hasExistingNextSwipe()) {
-            console.warn(LOG, '[诊断] ArrowRight 在末尾放行走原生:', diagnoseSwipeIntercept());
+          if (hasExistingNextSwipe()) {
+            ignoreSyntheticSwipeRightUntil = Date.now() + 200;
+          } else {
+            console.warn(LOG, '[诊断] ArrowRight 未拦截:', diagnoseSwipeIntercept());
           }
           return;
         }
@@ -1486,7 +1492,7 @@
 
     const swipeRight = targetEl.closest('.last_mes .swipe_right');
     if (swipeRight) {
-      if (!e.isTrusted) return;
+      if (!e.isTrusted && Date.now() < ignoreSyntheticSwipeRightUntil) return;
       if (isPreppingPrompt()) {
         const originChatKey = computeCurrentChatKey();
         e.preventDefault();
@@ -1497,6 +1503,7 @@
           if (mesId !== -1) {
             launchBackgroundSwipe(mesId);
           } else if (hasExistingNextSwipe()) {
+            ignoreSyntheticSwipeRightUntil = Date.now() + 200;
             $('.swipe_right:last').trigger('click');
           } else {
             console.warn(LOG, '[诊断] prep 后点击 .swipe_right 既未拦截也无下一条已有 Swipe:', diagnoseSwipeIntercept());
@@ -1509,8 +1516,13 @@
       const mesId = Number(mesEl.getAttribute('mesid'));
       const interceptableId = getInterceptableLastSwipeMesId();
       if (interceptableId === -1 || mesId !== interceptableId) {
-        if (isChatBusy(computeCurrentChatKey()) && !hasExistingNextSwipe()) {
-          console.warn(LOG, '[诊断] click .swipe_right 在末尾放行走原生:', { mesId, interceptableId, ...diagnoseSwipeIntercept() });
+        if (!hasExistingNextSwipe()) {
+          console.warn(LOG, '[诊断] click .swipe_right 未拦截:', {
+            isTrusted: e.isTrusted,
+            mesId,
+            interceptableId,
+            ...diagnoseSwipeIntercept(),
+          });
         }
         return;
       }
