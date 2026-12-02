@@ -247,6 +247,9 @@
   }
 
   function triggerSendClick() {
+    if (UI_WINDOW.__stBgGen?.trySendFromTextarea?.()) {
+      return;
+    }
     const sendBut = UI_DOC.getElementById('send_but');
     if (!sendBut) return;
     $('#send_but').trigger('click');
