@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.1';
+  const VERSION = '0.2.2';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -147,7 +147,14 @@
 
   function shouldSendOnEnter() {
     const ctx = getContext();
-    return Boolean(ctx.shouldSendOnEnter?.());
+    if (typeof ctx.shouldSendOnEnter === 'function') {
+      return Boolean(ctx.shouldSendOnEnter());
+    }
+    const mode = ctx.powerUserSettings?.send_on_enter;
+    if (mode === 0 || mode === 'disabled') return false;
+    if (mode === 2 || mode === 'enabled') return true;
+    const isMob = typeof ctx.isMobile === 'function' ? ctx.isMobile() : false;
+    return !isMob;
   }
 
   function isStreamingEnabled() {
@@ -1321,10 +1328,8 @@
   function onDocumentKeyDown(e) {
     if (e.isComposing) return;
 
-    // 1. Enter / Ctrl+Enter 发送（严格对齐 RossAscends-mods.js）
+    // 1. Enter / Ctrl+Enter 发送与重生成（严格对齐 RossAscends-mods.js：Ctrl+Enter 不受 shouldSendOnEnter 限制）
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey) {
-      if (!shouldSendOnEnter()) return;
-
       if (e.ctrlKey) {
         // 正在编辑消息或思考过程时，Ctrl+Enter 是保存编辑，不拦截
         if ($('.mes_edit_done:visible, .mes_reasoning_edit_done:visible').length > 0) return;
@@ -1355,6 +1360,8 @@
         }
         return;
       }
+
+      if (!shouldSendOnEnter()) return;
 
       const taEl = UI_DOC.getElementById('send_textarea');
       if (!taEl || UI_DOC.activeElement !== taEl) return;
@@ -1532,6 +1539,9 @@
       }
       body[data-bg-generating="true"] #rightSendForm > #${STOP_BTN_ID} {
         display: flex;
+      }
+      body[data-generating="true"] #rightSendForm > #${STOP_BTN_ID} {
+        display: none !important;
       }
 
       /* 后台任务悬浮胶囊（常驻可见；空闲时低存在感，有任务或未读完成时高亮） */
