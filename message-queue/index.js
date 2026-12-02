@@ -59,9 +59,14 @@
     return queuesByChat.get(chatKey);
   }
 
-  // 直接以原生 #send_but 是否恢复可见作为「已停下且可发送」的真相源
+  // 直接以原生 #send_but 是否恢复可见作为「已停下且可发送」的真相源（同时兼容后台生成插件的当前聊天忙碌态）
   function isSendButtonReady() {
-    if (UI_DOC.body.dataset.generating === 'true' || UI_DOC.body.dataset.swiping === 'true') {
+    if (
+      UI_DOC.body.dataset.generating === 'true' ||
+      UI_DOC.body.dataset.swiping === 'true' ||
+      UI_DOC.body.dataset.bgGenerating === 'true' ||
+      UI_WINDOW.__stBgGen?.isChatBusy?.()
+    ) {
       return false;
     }
     const mesStop = UI_DOC.getElementById('mes_stop');
@@ -377,7 +382,8 @@
         opacity: 1;
         filter: brightness(1.2);
       }
-      body[data-generating="true"] #rightSendForm > #${ENQUEUE_BTN_ID} {
+      body[data-generating="true"] #rightSendForm > #${ENQUEUE_BTN_ID},
+      body[data-bg-generating="true"] #rightSendForm > #${ENQUEUE_BTN_ID} {
         display: flex;
       }
       #${ENQUEUE_BTN_ID} .mq-badge {
@@ -803,7 +809,7 @@
     });
     bodyObserver.observe(UI_DOC.body, {
       attributes: true,
-      attributeFilter: ['data-generating', 'data-swiping'],
+      attributeFilter: ['data-generating', 'data-swiping', 'data-bg-generating'],
     });
 
     // 仅在酒馆真正发出用户消息或原生按钮变为停止态时才确认受理，不在 GENERATION_AFTER_COMMANDS 提前释放

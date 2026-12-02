@@ -1,0 +1,17 @@
+{
+  "type": "script",
+  "enabled": false,
+  "name": "后台生成",
+  "id": "e7a4c912-3f68-4b2e-9c51-8d20a6f4b319",
+  "content": "(async () => {\n  const owner = 'DoshideDK';\n  const repo = 'JS-Slash-Runner';\n  const branch = 'main';\n  const path = 'background-generate/index.js';\n  const cdn = 'https://cdn.jsdelivr.net/gh';\n  let url = `${cdn}/${owner}/${repo}@${branch}/${path}?t=${Date.now()}`;\n\n  try {\n    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/commits/${branch}`, {\n      cache: 'no-store',\n      headers: { Accept: 'application/vnd.github+json' },\n    });\n    if (res.ok) {\n      const sha = (await res.json())?.sha;\n      if (sha) url = `${cdn}/${owner}/${repo}@${sha}/${path}`;\n    }\n  } catch (error) {\n    console.warn('[后台生成] 获取最新提交失败，回退到分支地址', error);\n  }\n\n  await import(url);\n})();\n",
+  "info": "版本: 0.1.0\n类型: 酒馆助手脚本\n功能: 单网页后台非阻塞生成（仅接管单角色卡正常发送与末尾新建 Swipe）。生成期间不锁定界面，可随时切分支、切角色卡或并发多刷 Swipe；后台完成后自动静默落盘并通知。通过酒馆助手脚本开关统一控制启停。\n说明: 正文仅负责加载最新版本，实际代码从 CDN 拉取。",
+  "button": {
+    "enabled": false,
+    "buttons": []
+  },
+  "data": {},
+  "export_with": {
+    "data": true,
+    "button": true
+  }
+}

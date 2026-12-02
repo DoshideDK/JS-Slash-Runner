@@ -1,0 +1,1492 @@
+/*
+ * 后台生成 (Background Generate) for SillyTavern + 酒馆助手 (JS-Slash-Runner)
+ *
+ * 功能：
+ * 1. 白名单接管单角色卡的「正常发送」与「末尾新建 Swipe」，不触碰 SillyTavern 原生 is_send_press 锁。
+ * 2. 请求发出后即可自由切换分支、切换角色卡，或在同一聊天继续并发开新的 Swipe。
+ * 3. 停留在原聊天时实时流式渲染（含思考过程 reasoning）并显示当前聊天的独立停止按钮；
+ *    切走后静默在后台累积，切回原聊天自动无缝重挂流式进度；
+ *    后台完成后通过 /api/chats/get + /api/chats/save 串行合并落盘，并弹出可一键直达的通知。
+ * 4. 群聊、斜杠命令（/ 开头）、已有 Swipe 左右翻页、重新生成、继续等全部放行走原生。
+ * 5. 与消息队列 (message-queue) 轻量联动：当前聊天有后台任务时自动通知队列插件，同聊天续发自动入队。
+ */
+;(function () {
+  'use strict';
+
+  const LOG = '[后台生成]';
+  const UI_WINDOW = window.parent || window;
+  const UI_DOC = UI_WINDOW.document;
+
+  const STYLE_ID = 'bg_gen_style';
+  const STOP_BTN_ID = 'bg_stop_btn';
+  const CAPSULE_ID = 'bg_gen_capsule';
+  const PANEL_ID = 'bg_gen_panel';
+
+  const STREAM_RENDER_INTERVAL_MS = 60;
+  const CAPSULE_TICK_INTERVAL_MS = 1000;
+
+  /**
+   * 活跃后台任务表: Map<generationId, Task>
+   * Task = {
+   *   id: string,
+   *   mode: 'send' | 'swipe',
+   *   chatKey: string,
+   *   avatarUrl: string,
+   *   chName: string,
+   *   fileName: string,
+   *   targetMesId: number,
+   *   swipeIndex: number,
+   *   startedAt: number,
+   *   text: string,
+   *   reasoning: string,
+   *   reasoningStartedAt: number | null,
+   *   reasoningFinishedAt: number | null,
+   *   status: 'preparing' | 'streaming' | 'saving' | 'done' | 'stopped' | 'error',
+   *   lastRenderAt: number,
+   *   renderTimer: number | null,
+   *   userText: string,
+   * }
+   */
+  const tasks = new Map();
+
+  /** 按 chatKey 串行化后台落盘，避免同文件并发写覆盖 */
+  const writeQueues = new Map();
+
+  /** 串行化 prompt 组装阶段（几十毫秒），防止连点并发 Swipe 时临时修改 chat[] 冲突 */
+  let prepChain = Promise.resolve();
+
+  /** 正在准备启动的任务数，防止快速连点触发重复发送 */
+  let isSendStarting = false;
+
+  let panelExpanded = false;
+  let capsuleTickTimer = null;
+  let destroyed = false;
+
+  /** 仅用于本次事件解绑 */
+  const eventStoppers = [];
+
+  // ==================== 基础工具 ====================
+
+  function getContext() {
+    return SillyTavern.getContext();
+  }
+
+  function makeChatKey(avatarUrl, fileName) {
+    return `char:${avatarUrl || ''}:${fileName || ''}`;
+  }
+
+  function computeCurrentChatKey() {
+    const ctx = getContext();
+    if (ctx.groupId) return '';
+    if (ctx.characterId === undefined || ctx.characterId === null) return '';
+    const ch = ctx.characters?.[ctx.characterId];
+    if (!ch) return '';
+    const fileName = ctx.getCurrentChatId?.() ?? ctx.chatId ?? ch.chat ?? '';
+    return makeChatKey(ch.avatar, fileName);
+  }
+
+  function isSingleCharChatReady() {
+    const ctx = getContext();
+    if (ctx.groupId) return false;
+    if (ctx.characterId === undefined || ctx.characterId === null) return false;
+    if (!ctx.characters?.[ctx.characterId]) return false;
+    if (ctx.mainApi !== 'openai') return false;
+    if (ctx.onlineStatus === 'no_connection') return false;
+    return true;
+  }
+
+  function isNativeBusy() {
+    if (UI_DOC.body.dataset.generating === 'true' || UI_DOC.body.dataset.swiping === 'true') {
+      return true;
+    }
+    const mesStop = UI_DOC.getElementById('mes_stop');
+    if (mesStop && UI_WINDOW.getComputedStyle(mesStop).display !== 'none') {
+      return true;
+    }
+    return false;
+  }
+
+  function isPopupOpen() {
+    const ctx = getContext();
+    return Boolean(ctx.Popup?.util?.isPopupOpen?.());
+  }
+
+  function shouldSendOnEnter() {
+    const ctx = getContext();
+    return Boolean(ctx.shouldSendOnEnter?.());
+  }
+
+  function isStreamingEnabled() {
+    const ctx = getContext();
+    return Boolean(ctx.chatCompletionSettings?.stream_openai);
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatElapsed(ms) {
+    const sec = Math.max(0, Math.floor(ms / 1000));
+    if (sec < 60) return `${sec}s`;
+    const min = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return `${min}m${rem < 10 ? '0' : ''}${rem}s`;
+  }
+
+  function getActiveTasks() {
+    const list = [];
+    for (const task of tasks.values()) {
+      if (task.status === 'preparing' || task.status === 'streaming' || task.status === 'saving') {
+        list.push(task);
+      }
+    }
+    return list;
+  }
+
+  function getActiveTasksForChat(chatKey) {
+    if (!chatKey) return [];
+    const list = [];
+    for (const task of tasks.values()) {
+      if (
+        task.chatKey === chatKey &&
+        (task.status === 'preparing' || task.status === 'streaming' || task.status === 'saving')
+      ) {
+        list.push(task);
+      }
+    }
+    return list;
+  }
+
+  function isChatBusy(chatKey) {
+    return getActiveTasksForChat(chatKey).length > 0;
+  }
+
+  function enqueueWrite(chatKey, fn) {
+    const prev = writeQueues.get(chatKey) || Promise.resolve();
+    const next = prev.then(fn, fn);
+    writeQueues.set(
+      chatKey,
+      next.finally(() => {
+        if (writeQueues.get(chatKey) === next) {
+          writeQueues.delete(chatKey);
+        }
+      }),
+    );
+    return next;
+  }
+
+  function serializePrep(fn) {
+    const next = prepChain.then(fn, fn);
+    prepChain = next.catch(() => {});
+    return next;
+  }
+
+  // ==================== 状态同步与队列桥接 ====================
+
+  function notifyBridgeState(chatKey) {
+    const currentKey = computeCurrentChatKey();
+    const currentBusy = isChatBusy(currentKey);
+
+    if (currentBusy) {
+      UI_DOC.body.dataset.bgGenerating = 'true';
+    } else {
+      delete UI_DOC.body.dataset.bgGenerating;
+    }
+
+    try {
+      UI_WINDOW.dispatchEvent(
+        new UI_WINDOW.CustomEvent('st-bg-gen-state', {
+          detail: {
+            chatKey: chatKey || currentKey,
+            busy: isChatBusy(chatKey || currentKey),
+            currentChatKey: currentKey,
+            currentBusy,
+          },
+        }),
+      );
+    } catch (_) {
+      // 忽略
+    }
+  }
+
+  function installBridge() {
+    UI_WINDOW.__stBgGen = {
+      isChatBusy: key => isChatBusy(key || computeCurrentChatKey()),
+      getActiveCount: () => getActiveTasks().length,
+      stopCurrentChat: () => stopTasksForChat(computeCurrentChatKey()),
+      stopAll: () => stopAllTasks(),
+    };
+  }
+
+  function uninstallBridge() {
+    delete UI_DOC.body.dataset.bgGenerating;
+    if (UI_WINDOW.__stBgGen) {
+      delete UI_WINDOW.__stBgGen;
+    }
+  }
+
+  // ==================== 消息对象与 DOM 渲染 ====================
+
+  function buildUserMessage(ctx, text) {
+    return {
+      name: ctx.name1,
+      is_user: true,
+      is_system: false,
+      send_date: ctx.humanizedDateTime(),
+      mes: text,
+      extra: {},
+    };
+  }
+
+  function buildAiPlaceholder(ctx, ch, startedAt) {
+    const sendDate = ctx.humanizedDateTime();
+    const genStarted = new Date(startedAt).toISOString();
+    return {
+      name: ch.name,
+      is_user: false,
+      is_system: false,
+      send_date: sendDate,
+      mes: '...',
+      gen_started: genStarted,
+      gen_finished: null,
+      swipe_id: 0,
+      swipes: ['...'],
+      swipe_info: [
+        {
+          send_date: sendDate,
+          gen_started: genStarted,
+          gen_finished: null,
+          extra: {},
+        },
+      ],
+      extra: {
+        api: ctx.mainApi,
+        model: ctx.getChatCompletionModel?.() || '',
+      },
+    };
+  }
+
+  function ensureMessageSwipesInitialized(msg) {
+    if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
+      msg.swipes = [msg.mes ?? ''];
+      msg.swipe_id = 0;
+    }
+    if (typeof msg.swipe_id !== 'number' || msg.swipe_id < 0 || msg.swipe_id >= msg.swipes.length) {
+      msg.swipe_id = 0;
+    }
+    if (!Array.isArray(msg.swipe_info)) {
+      msg.swipe_info = [];
+    }
+    while (msg.swipe_info.length < msg.swipes.length) {
+      msg.swipe_info.push({
+        send_date: msg.send_date,
+        gen_started: msg.gen_started,
+        gen_finished: msg.gen_finished,
+        extra: structuredClone(msg.extra || {}),
+      });
+    }
+  }
+
+  function isTaskVisibleInDom(task) {
+    if (computeCurrentChatKey() !== task.chatKey) return false;
+    const ctx = getContext();
+    const msg = ctx.chat?.[task.targetMesId];
+    if (!msg) return false;
+    ensureMessageSwipesInitialized(msg);
+    return msg.swipe_id === task.swipeIndex;
+  }
+
+  function applyTaskProgressToLiveChat(task, { isFinal = false } = {}) {
+    if (computeCurrentChatKey() !== task.chatKey) return;
+    const ctx = getContext();
+    const msg = ctx.chat?.[task.targetMesId];
+    if (!msg) return;
+
+    ensureMessageSwipesInitialized(msg);
+    const displayText = task.text || (isFinal ? '' : '...');
+    const reasoningDuration =
+      task.reasoning && task.reasoningStartedAt
+        ? (task.reasoningFinishedAt || Date.now()) - task.reasoningStartedAt
+        : null;
+
+    // 写入对应 swipe 槽位
+    while (msg.swipes.length <= task.swipeIndex) {
+      msg.swipes.push('');
+    }
+    while (msg.swipe_info.length <= task.swipeIndex) {
+      msg.swipe_info.push({ extra: {} });
+    }
+
+    msg.swipes[task.swipeIndex] = displayText;
+    const swipeInfo = msg.swipe_info[task.swipeIndex] || (msg.swipe_info[task.swipeIndex] = {});
+    swipeInfo.extra = swipeInfo.extra || {};
+    if (task.reasoning) {
+      swipeInfo.extra.reasoning = task.reasoning;
+      if (reasoningDuration !== null) {
+        swipeInfo.extra.reasoning_duration = reasoningDuration;
+      }
+    }
+    if (isFinal) {
+      const finishedIso = new Date().toISOString();
+      swipeInfo.gen_finished = finishedIso;
+    }
+
+    // 仅当用户当前正停在该 swipe 槽位上时，同步顶层字段并刷新 DOM
+    if (msg.swipe_id !== task.swipeIndex) {
+      return;
+    }
+
+    msg.mes = displayText;
+    msg.extra = msg.extra || {};
+    if (task.reasoning) {
+      msg.extra.reasoning = task.reasoning;
+      if (reasoningDuration !== null) {
+        msg.extra.reasoning_duration = reasoningDuration;
+      }
+    }
+    if (isFinal) {
+      msg.gen_finished = new Date().toISOString();
+    }
+
+    const $mes = $(`#chat .mes[mesid="${task.targetMesId}"]`);
+    if (!$mes.length) return;
+
+    if (isFinal) {
+      try {
+        ctx.updateMessageBlock(task.targetMesId, msg, { rerenderMessage: true });
+      } catch (err) {
+        console.warn(LOG, 'updateMessageBlock 失败，回退手动渲染', err);
+        $mes.find('.mes_text').html(ctx.messageFormatting(displayText, task.chName, false, false, task.targetMesId));
+      }
+      if (task.reasoning) {
+        try {
+          ctx.updateReasoningUI(task.targetMesId);
+        } catch (_) {
+          // 忽略
+        }
+      }
+      try {
+        ctx.swipe?.refresh?.();
+      } catch (_) {
+        // 忽略
+      }
+    } else {
+      const html = ctx.messageFormatting(displayText, task.chName, false, false, task.targetMesId);
+      $mes.find('.mes_text').html(html);
+      if (task.reasoning) {
+        try {
+          ctx.updateReasoningUI(task.targetMesId);
+        } catch (_) {
+          // 忽略
+        }
+      }
+    }
+  }
+
+  function scheduleStreamRender(task) {
+    if (!isTaskVisibleInDom(task)) return;
+    const now = Date.now();
+    const elapsed = now - task.lastRenderAt;
+    if (elapsed >= STREAM_RENDER_INTERVAL_MS) {
+      task.lastRenderAt = now;
+      applyTaskProgressToLiveChat(task, { isFinal: false });
+      return;
+    }
+    if (task.renderTimer !== null) return;
+    task.renderTimer = UI_WINDOW.setTimeout(() => {
+      task.renderTimer = null;
+      if (task.status !== 'streaming') return;
+      task.lastRenderAt = Date.now();
+      applyTaskProgressToLiveChat(task, { isFinal: false });
+    }, STREAM_RENDER_INTERVAL_MS - elapsed);
+  }
+
+  function clearTaskRenderTimer(task) {
+    if (task.renderTimer !== null) {
+      UI_WINDOW.clearTimeout(task.renderTimer);
+      task.renderTimer = null;
+    }
+  }
+
+  // ==================== 后台落盘（当前聊天 vs 非当前聊天） ====================
+
+  async function persistTaskResult(task, finalText, finalReasoning, { wasStopped = false } = {}) {
+    task.status = 'saving';
+    task.text = finalText;
+    if (finalReasoning) {
+      task.reasoning = finalReasoning;
+      if (task.reasoningStartedAt && !task.reasoningFinishedAt) {
+        task.reasoningFinishedAt = Date.now();
+      }
+    }
+
+    const finishedIso = new Date().toISOString();
+    const reasoningDuration =
+      task.reasoning && task.reasoningStartedAt
+        ? (task.reasoningFinishedAt || Date.now()) - task.reasoningStartedAt
+        : null;
+
+    await enqueueWrite(task.chatKey, async () => {
+      const ctx = getContext();
+
+      // 情况 1：落盘时仍在目标聊天 -> 直接更新内存并调用原生 saveChat()
+      if (computeCurrentChatKey() === task.chatKey) {
+        const msg = ctx.chat?.[task.targetMesId];
+        if (msg) {
+          applyTaskProgressToLiveChat(task, { isFinal: true });
+          await ctx.saveChat();
+          if (!wasStopped) {
+            try {
+              await ctx.eventSource.emit(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, task.targetMesId);
+            } catch (_) {
+              // 忽略扩展回调异常
+            }
+          }
+        }
+        return;
+      }
+
+      // 情况 2：已切到别的分支或别的角色卡 -> 通过 /api/chats/get + /api/chats/save 静默合并落盘
+      try {
+        const getRes = await fetch('/api/chats/get', {
+          method: 'POST',
+          headers: ctx.getRequestHeaders(),
+          body: JSON.stringify({
+            ch_name: task.chName,
+            file_name: task.fileName,
+            avatar_url: task.avatarUrl,
+          }),
+          cache: 'no-cache',
+        });
+
+        if (!getRes.ok) {
+          throw new Error(`/api/chats/get failed: ${getRes.status}`);
+        }
+
+        const rawChat = await getRes.json();
+        if (!Array.isArray(rawChat) || rawChat.length === 0) {
+          throw new Error('目标聊天文件为空或格式异常');
+        }
+
+        const header = rawChat[0];
+        const messages = rawChat.slice(1);
+        let msg = messages[task.targetMesId];
+
+        if (!msg) {
+          // 兜底：若目标楼层意外不存在，则追加到末尾
+          msg = {
+            name: task.chName,
+            is_user: false,
+            is_system: false,
+            send_date: ctx.humanizedDateTime(),
+            mes: finalText,
+            gen_started: new Date(task.startedAt).toISOString(),
+            gen_finished: finishedIso,
+            swipe_id: 0,
+            swipes: [finalText],
+            swipe_info: [
+              {
+                send_date: ctx.humanizedDateTime(),
+                gen_started: new Date(task.startedAt).toISOString(),
+                gen_finished: finishedIso,
+                extra: {},
+              },
+            ],
+            extra: {},
+          };
+          messages.push(msg);
+          task.swipeIndex = 0;
+        }
+
+        ensureMessageSwipesInitialized(msg);
+        while (msg.swipes.length <= task.swipeIndex) {
+          msg.swipes.push('');
+        }
+        while (msg.swipe_info.length <= task.swipeIndex) {
+          msg.swipe_info.push({ extra: {} });
+        }
+
+        msg.swipes[task.swipeIndex] = finalText;
+        const swipeInfo = msg.swipe_info[task.swipeIndex] || (msg.swipe_info[task.swipeIndex] = {});
+        swipeInfo.gen_finished = finishedIso;
+        swipeInfo.extra = swipeInfo.extra || {};
+        if (task.reasoning) {
+          swipeInfo.extra.reasoning = task.reasoning;
+          if (reasoningDuration !== null) {
+            swipeInfo.extra.reasoning_duration = reasoningDuration;
+          }
+        }
+
+        if (msg.swipe_id === task.swipeIndex) {
+          msg.mes = finalText;
+          msg.gen_finished = finishedIso;
+          msg.extra = msg.extra || {};
+          if (task.reasoning) {
+            msg.extra.reasoning = task.reasoning;
+            if (reasoningDuration !== null) {
+              msg.extra.reasoning_duration = reasoningDuration;
+            }
+          }
+        }
+
+        const saveRes = await fetch('/api/chats/save', {
+          method: 'POST',
+          headers: ctx.getRequestHeaders(),
+          body: JSON.stringify({
+            ch_name: task.chName,
+            file_name: task.fileName,
+            avatar_url: task.avatarUrl,
+            chat: [header, ...messages],
+            force: false,
+          }),
+          cache: 'no-cache',
+        });
+
+        if (!saveRes.ok) {
+          throw new Error(`/api/chats/save failed: ${saveRes.status}`);
+        }
+
+        // 切走状态下完成：弹出可点击直达的通知
+        if (!wasStopped && computeCurrentChatKey() !== task.chatKey) {
+          showCompletionToast(task);
+        }
+      } catch (err) {
+        console.error(LOG, '后台落盘失败:', err);
+        toastr.error(`后台写入 ${task.chName} 失败：${err?.message || err}`, '后台生成');
+      }
+    });
+  }
+
+  function showCompletionToast(task) {
+    const shortFile = task.fileName.length > 26 ? `${task.fileName.slice(0, 26)}…` : task.fileName;
+    const modeLabel = task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : '回复';
+    const toast = toastr.success(
+      `「${escapeHtml(task.chName)}」的后台${modeLabel}已完成（点击直达）<br><small style="opacity:0.75">${escapeHtml(shortFile)}</small>`,
+      '后台生成',
+      {
+        timeOut: 6000,
+        onclick: () => {
+          jumpToTask(task);
+        },
+      },
+    );
+    return toast;
+  }
+
+  // ==================== 跳转与中止 ====================
+
+  async function jumpToTask(task) {
+    if (!task) return;
+    const ctx = getContext();
+    if (isNativeBusy()) {
+      toastr.info('当前有原生生成正在进行，请稍后再跳转', '后台生成');
+      return;
+    }
+
+    const charIdx = ctx.characters.findIndex(c => c && c.avatar === task.avatarUrl);
+    if (charIdx === -1) {
+      toastr.warning(`未找到角色「${task.chName}」`, '后台生成');
+      return;
+    }
+
+    if (ctx.groupId || String(ctx.characterId) !== String(charIdx)) {
+      await ctx.selectCharacterById(charIdx, { switchMenu: false });
+    }
+
+    const nowCtx = getContext();
+    const nowFile = nowCtx.getCurrentChatId?.() ?? nowCtx.chatId ?? '';
+    if (task.fileName && nowFile !== task.fileName) {
+      await nowCtx.openCharacterChat(task.fileName);
+    }
+
+    panelExpanded = false;
+    renderCapsule();
+  }
+
+  function stopTaskById(generationId) {
+    const task = tasks.get(generationId);
+    if (!task) return;
+    task.status = 'stopped';
+    clearTaskRenderTimer(task);
+    try {
+      stopGenerationById(generationId);
+    } catch (err) {
+      console.warn(LOG, 'stopGenerationById 失败:', err);
+    }
+    notifyBridgeState(task.chatKey);
+    renderCapsule();
+  }
+
+  function stopTasksForChat(chatKey) {
+    const list = getActiveTasksForChat(chatKey);
+    for (const task of list) {
+      stopTaskById(task.id);
+    }
+  }
+
+  function stopAllTasks() {
+    for (const task of getActiveTasks()) {
+      stopTaskById(task.id);
+    }
+  }
+
+  // ==================== 核心：发起后台发送 & 后台 Swipe ====================
+
+  function waitForGenerationStarted(generationId, timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = UI_WINDOW.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        stopper?.stop?.();
+        reject(new Error('等待生成启动超时'));
+      }, timeoutMs);
+
+      const stopper = eventOn(iframe_events.GENERATION_STARTED, startedId => {
+        if (startedId !== generationId || settled) return;
+        settled = true;
+        UI_WINDOW.clearTimeout(timer);
+        stopper?.stop?.();
+        resolve();
+      });
+    });
+  }
+
+  async function launchBackgroundSend(userText) {
+    if (isSendStarting) return;
+    if (!isSingleCharChatReady()) return;
+
+    const ctx = getContext();
+    const ch = ctx.characters[ctx.characterId];
+    const fileName = ctx.getCurrentChatId?.() ?? ctx.chatId ?? ch.chat ?? '';
+    if (!fileName) {
+      toastr.warning('当前聊天尚未初始化文件，无法后台发送', '后台生成');
+      return;
+    }
+
+    const chatKey = makeChatKey(ch.avatar, fileName);
+    const generationId = `bg_send_${ctx.uuidv4()}`;
+    const startedAt = Date.now();
+    const useStream = isStreamingEnabled();
+
+    // 立即清空输入框，体感与原生一致
+    const $ta = $('#send_textarea');
+    $ta.val('');
+    $ta[0]?.dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
+
+    const task = {
+      id: generationId,
+      mode: 'send',
+      chatKey,
+      avatarUrl: ch.avatar,
+      chName: ch.name,
+      fileName,
+      targetMesId: -1,
+      swipeIndex: 0,
+      startedAt,
+      text: '',
+      reasoning: '',
+      reasoningStartedAt: null,
+      reasoningFinishedAt: null,
+      status: 'preparing',
+      lastRenderAt: 0,
+      renderTimer: null,
+      userText,
+    };
+
+    tasks.set(generationId, task);
+    isSendStarting = true;
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
+    let genPromise;
+    try {
+      await serializePrep(async () => {
+        const startedPromise = waitForGenerationStarted(generationId);
+
+        genPromise = generate({
+          generation_id: generationId,
+          user_input: userText,
+          should_stream: useStream,
+          should_silence: true,
+          should_return_reasoning: true,
+        });
+
+        // 等待 prompt 组装完成（js_generation_started）或提前报错
+        await Promise.race([
+          startedPromise,
+          genPromise.then(
+            () => {},
+            err => {
+              throw err;
+            },
+          ),
+        ]);
+
+        // prompt 已发出：立即把用户消息和 AI 占位消息写入当前聊天并落盘
+        const nowCtx = getContext();
+        const userMsg = buildUserMessage(nowCtx, userText);
+        const aiMsg = buildAiPlaceholder(nowCtx, ch, startedAt);
+
+        if (computeCurrentChatKey() === chatKey) {
+          nowCtx.chat.push(userMsg);
+          const userMesId = nowCtx.chat.length - 1;
+          nowCtx.addOneMessage(userMsg, { forceId: userMesId, scroll: true });
+          try {
+            await nowCtx.eventSource.emit(nowCtx.eventTypes.MESSAGE_SENT, userMesId);
+          } catch (_) {
+            // 忽略
+          }
+
+          nowCtx.chat.push(aiMsg);
+          const aiMesId = nowCtx.chat.length - 1;
+          task.targetMesId = aiMesId;
+          nowCtx.addOneMessage(aiMsg, { forceId: aiMesId, scroll: true });
+          nowCtx.scrollChatToBottom?.();
+          await nowCtx.saveChat();
+        } else {
+          // 极少数情况：在几十毫秒准备期就切走了
+          await enqueueWrite(chatKey, async () => {
+            const getRes = await fetch('/api/chats/get', {
+              method: 'POST',
+              headers: nowCtx.getRequestHeaders(),
+              body: JSON.stringify({ ch_name: ch.name, file_name: fileName, avatar_url: ch.avatar }),
+              cache: 'no-cache',
+            });
+            if (getRes.ok) {
+              const rawChat = await getRes.json();
+              if (Array.isArray(rawChat) && rawChat.length > 0) {
+                const header = rawChat[0];
+                const messages = rawChat.slice(1);
+                messages.push(userMsg);
+                messages.push(aiMsg);
+                task.targetMesId = messages.length - 1;
+                await fetch('/api/chats/save', {
+                  method: 'POST',
+                  headers: nowCtx.getRequestHeaders(),
+                  body: JSON.stringify({
+                    ch_name: ch.name,
+                    file_name: fileName,
+                    avatar_url: ch.avatar,
+                    chat: [header, ...messages],
+                    force: false,
+                  }),
+                  cache: 'no-cache',
+                });
+              }
+            }
+          });
+        }
+
+        if (task.status === 'preparing') {
+          task.status = 'streaming';
+        }
+      });
+    } catch (err) {
+      console.error(LOG, '后台发送启动失败:', err);
+      tasks.delete(generationId);
+      isSendStarting = false;
+      // 尚未落盘前出错：恢复用户输入，不丢草稿
+      if (computeCurrentChatKey() === chatKey && !String($ta.val()).trim()) {
+        $ta.val(userText);
+        $ta[0]?.dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
+      }
+      notifyBridgeState(chatKey);
+      renderCapsule();
+      toastr.error(`后台发送失败：${err?.message || err}`, '后台生成');
+      return;
+    }
+
+    isSendStarting = false;
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
+    // 后台等待生成完成（不阻塞 UI）
+    finalizeGenerationPromise(task, genPromise);
+  }
+
+  async function launchBackgroundSwipe(mesId) {
+    if (!isSingleCharChatReady()) return;
+
+    const ctx = getContext();
+    const ch = ctx.characters[ctx.characterId];
+    const fileName = ctx.getCurrentChatId?.() ?? ctx.chatId ?? ch.chat ?? '';
+    if (!fileName) return;
+
+    const msg = ctx.chat?.[mesId];
+    if (!msg || msg.is_user || msg.is_system) return;
+
+    ensureMessageSwipesInitialized(msg);
+    const newSwipeIndex = msg.swipes.length;
+    const chatKey = makeChatKey(ch.avatar, fileName);
+    const generationId = `bg_swipe_${ctx.uuidv4()}`;
+    const startedAt = Date.now();
+    const useStream = isStreamingEnabled();
+
+    // 立即预留新 Swipe 槽位并切到该槽位显示 "..."
+    const sendDate = ctx.humanizedDateTime();
+    const genStarted = new Date(startedAt).toISOString();
+    msg.swipes.push('...');
+    msg.swipe_info.push({
+      send_date: sendDate,
+      gen_started: genStarted,
+      gen_finished: null,
+      extra: {
+        api: ctx.mainApi,
+        model: ctx.getChatCompletionModel?.() || '',
+      },
+    });
+    msg.swipe_id = newSwipeIndex;
+    msg.mes = '...';
+    msg.gen_started = genStarted;
+    msg.gen_finished = null;
+    msg.extra = {
+      api: ctx.mainApi,
+      model: ctx.getChatCompletionModel?.() || '',
+    };
+
+    try {
+      ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
+      ctx.updateReasoningUI(mesId, { reset: true });
+      ctx.swipe?.refresh?.();
+    } catch (_) {
+      // 忽略
+    }
+    await ctx.saveChat();
+
+    const task = {
+      id: generationId,
+      mode: 'swipe',
+      chatKey,
+      avatarUrl: ch.avatar,
+      chName: ch.name,
+      fileName,
+      targetMesId: mesId,
+      swipeIndex: newSwipeIndex,
+      startedAt,
+      text: '',
+      reasoning: '',
+      reasoningStartedAt: null,
+      reasoningFinishedAt: null,
+      status: 'preparing',
+      lastRenderAt: 0,
+      renderTimer: null,
+      userText: '',
+    };
+
+    tasks.set(generationId, task);
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
+    let genPromise;
+    try {
+      await serializePrep(async () => {
+        const nowCtx = getContext();
+        const chatArr = nowCtx.chat;
+
+        // 临时移除待刷新的最后一条 AI 消息（以及其前一条纯用户消息，交由 user_input 还原以保持 100% 原生 Prompt 与世界书激活）
+        let poppedAi = null;
+        let poppedUser = null;
+        let swipeUserInput = '';
+        let stripEmptyTrailingUser = false;
+
+        if (computeCurrentChatKey() === chatKey && chatArr.length - 1 === mesId) {
+          poppedAi = chatArr.pop();
+          const prevMsg = chatArr[chatArr.length - 1];
+          if (prevMsg && prevMsg.is_user && !prevMsg.is_system && !prevMsg.extra?.image) {
+            poppedUser = chatArr.pop();
+            swipeUserInput = poppedUser.mes || '';
+          } else {
+            stripEmptyTrailingUser = true;
+          }
+        }
+
+        // 若前一条不是普通用户消息，移除 handlePresetPath 附加的空 user 轮次
+        let afterDataListener = null;
+        if (stripEmptyTrailingUser) {
+          afterDataListener = data => {
+            if (Array.isArray(data?.prompt) && data.prompt.length > 0) {
+              const lastP = data.prompt[data.prompt.length - 1];
+              if (lastP && lastP.role === 'user' && lastP.content === '') {
+                data.prompt.pop();
+              }
+            }
+          };
+          nowCtx.eventSource.once(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
+        }
+
+        try {
+          const startedPromise = waitForGenerationStarted(generationId);
+          genPromise = generate({
+            generation_id: generationId,
+            user_input: swipeUserInput,
+            should_stream: useStream,
+            should_silence: true,
+            should_return_reasoning: true,
+          });
+
+          await Promise.race([
+            startedPromise,
+            genPromise.then(
+              () => {},
+              err => {
+                throw err;
+              },
+            ),
+          ]);
+        } finally {
+          if (afterDataListener) {
+            nowCtx.eventSource.removeListener(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
+          }
+          // 立刻恢复 chatArr，用户几乎无感知
+          if (poppedUser) chatArr.push(poppedUser);
+          if (poppedAi) chatArr.push(poppedAi);
+        }
+
+        if (task.status === 'preparing') {
+          task.status = 'streaming';
+        }
+      });
+    } catch (err) {
+      console.error(LOG, '后台 Swipe 启动失败:', err);
+      tasks.delete(generationId);
+      notifyBridgeState(chatKey);
+      renderCapsule();
+      toastr.error(`后台 Swipe 失败：${err?.message || err}`, '后台生成');
+      return;
+    }
+
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
+    finalizeGenerationPromise(task, genPromise);
+  }
+
+  function finalizeGenerationPromise(task, genPromise) {
+    Promise.resolve(genPromise)
+      .then(async result => {
+        clearTaskRenderTimer(task);
+        const wasStopped = task.status === 'stopped';
+
+        let finalText = '';
+        let finalReasoning = task.reasoning || '';
+
+        if (typeof result === 'string') {
+          finalText = result;
+        } else if (result && typeof result === 'object') {
+          finalText = result.content ?? task.text ?? '';
+          if (result.reasoning) {
+            finalReasoning = result.reasoning;
+          }
+        } else {
+          finalText = task.text || '';
+        }
+
+        // 若被手动中止且已有部分流式文本，保留已生成内容；否则保持当前文本
+        if (wasStopped && !finalText && task.text) {
+          finalText = task.text;
+        }
+
+        await persistTaskResult(task, finalText, finalReasoning, { wasStopped });
+        task.status = wasStopped ? 'stopped' : 'done';
+      })
+      .catch(async err => {
+        clearTaskRenderTimer(task);
+        const wasStopped = task.status === 'stopped';
+        if (wasStopped) {
+          // 中止导致的 abort：若已有流式内容则落盘保留
+          if (task.text) {
+            await persistTaskResult(task, task.text, task.reasoning || '', { wasStopped: true });
+          }
+          return;
+        }
+        task.status = 'error';
+        console.error(LOG, `任务 ${task.id} 失败:`, err);
+        toastr.error(`「${task.chName}」后台生成出错：${err?.message || err}`, '后台生成');
+      })
+      .finally(() => {
+        tasks.delete(task.id);
+        notifyBridgeState(task.chatKey);
+        renderCapsule();
+      });
+  }
+
+  // ==================== 监听酒馆助手流式事件 ====================
+
+  function bindGenerationEvents() {
+    eventStoppers.push(
+      eventOn(iframe_events.STREAM_TOKEN_RECEIVED_FULLY, (fullText, generationId) => {
+        const task = tasks.get(generationId);
+        if (!task || task.status === 'stopped') return;
+        if (task.reasoningStartedAt && !task.reasoningFinishedAt && fullText) {
+          task.reasoningFinishedAt = Date.now();
+        }
+        task.text = fullText;
+        scheduleStreamRender(task);
+      }),
+    );
+
+    // 监听思考过程流式事件（酒馆助手发出 js_reasoning_token_received_fully）
+    eventStoppers.push(
+      eventOn('js_reasoning_token_received_fully', (fullReasoning, generationId) => {
+        const task = tasks.get(generationId);
+        if (!task || task.status === 'stopped' || !fullReasoning) return;
+        if (!task.reasoningStartedAt) {
+          task.reasoningStartedAt = Date.now();
+        }
+        task.reasoning = fullReasoning;
+        scheduleStreamRender(task);
+      }),
+    );
+
+    eventStoppers.push(
+      eventOn(tavern_events.CHAT_CHANGED, () => {
+        const currentKey = computeCurrentChatKey();
+        notifyBridgeState(currentKey);
+        renderCapsule();
+
+        // 若切回了有正在进行后台任务的聊天，立刻把当前进度重挂到 DOM
+        const activeHere = getActiveTasksForChat(currentKey);
+        if (activeHere.length > 0) {
+          UI_WINDOW.setTimeout(() => {
+            for (const task of activeHere) {
+              if (task.status === 'streaming') {
+                applyTaskProgressToLiveChat(task, { isFinal: false });
+              }
+            }
+          }, 80);
+        }
+      }),
+    );
+  }
+
+  // ==================== 白名单交互拦截（发送 + 末尾新 Swipe） ====================
+
+  function shouldInterceptSend() {
+    if (!isSingleCharChatReady()) return false;
+    if (isPopupOpen()) return false;
+    if (isNativeBusy()) return false;
+    // 若当前聊天已有后台任务，放行给 message-queue 拦截入队
+    if (isChatBusy(computeCurrentChatKey())) return false;
+
+    const text = String($('#send_textarea').val() ?? '');
+    if (!text.trim()) return false;
+    // 斜杠命令放行走原生
+    if (text.trimStart().startsWith('/')) return false;
+    return true;
+  }
+
+  function onDocumentKeyDown(e) {
+    if (e.key !== 'Enter' || e.isComposing || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) {
+      return;
+    }
+    const taEl = UI_DOC.getElementById('send_textarea');
+    if (!taEl || UI_DOC.activeElement !== taEl) return;
+    if (!shouldSendOnEnter()) return;
+    if (!shouldInterceptSend()) return;
+
+    const text = String($(taEl).val());
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    launchBackgroundSend(text);
+  }
+
+  function onDocumentClickCapture(e) {
+    const target = e.target;
+    if (!(target instanceof UI_WINDOW.Element)) return;
+
+    // 1. 拦截正常发送按钮（#send_but）
+    const sendBtn = target.closest('#send_but');
+    if (sendBtn) {
+      if (!shouldInterceptSend()) return;
+      const text = String($('#send_textarea').val() ?? '');
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      launchBackgroundSend(text);
+      return;
+    }
+
+    // 2. 拦截最后一条 AI 消息的「末尾新建 Swipe」（.last_mes .swipe_right）
+    const swipeRight = target.closest('.last_mes .swipe_right');
+    if (swipeRight) {
+      if (!isSingleCharChatReady() || isPopupOpen() || isNativeBusy()) return;
+      const mesEl = swipeRight.closest('.mes');
+      if (!mesEl) return;
+      const mesId = Number(mesEl.getAttribute('mesid'));
+      const ctx = getContext();
+      if (!Number.isInteger(mesId) || mesId !== ctx.chat.length - 1) return;
+
+      const msg = ctx.chat[mesId];
+      if (!msg || msg.is_user || msg.is_system) return;
+
+      const swipesLen = Array.isArray(msg.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
+      const curSwipeId = typeof msg.swipe_id === 'number' ? msg.swipe_id : 0;
+
+      // 仅在位于最后一个 Swipe（点右箭头会触发新生成）时拦截；已有 Swipe 之间翻页放行走原生
+      if (curSwipeId < swipesLen - 1) return;
+
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      launchBackgroundSwipe(mesId);
+    }
+  }
+
+  // ==================== UI：独立停止按钮 + 后台任务胶囊 ====================
+
+  function injectStyle() {
+    if (UI_DOC.getElementById(STYLE_ID)) return;
+    const style = UI_DOC.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      /* 当前聊天有后台任务时，隐藏原生发送按钮并显示本插件的独立停止按钮（不碰原生 data-generating） */
+      body[data-bg-generating="true"] #send_but {
+        display: none !important;
+      }
+      #rightSendForm > #${STOP_BTN_ID} {
+        display: none;
+        align-items: center;
+        justify-content: center;
+        width: var(--bottomFormBlockSize);
+        height: var(--bottomFormBlockSize);
+        margin: 0;
+        border: none;
+        cursor: pointer;
+        color: #e25555;
+        opacity: 0.9;
+        order: 2;
+      }
+      #rightSendForm > #${STOP_BTN_ID}:hover {
+        opacity: 1;
+        filter: brightness(1.15);
+      }
+      body[data-bg-generating="true"] #rightSendForm > #${STOP_BTN_ID} {
+        display: flex;
+      }
+
+      /* 后台任务悬浮胶囊（仅在有后台任务时出现） */
+      #${CAPSULE_ID} {
+        position: fixed;
+        right: 16px;
+        bottom: 72px;
+        z-index: 9990;
+        display: none;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 6px;
+        font-family: inherit;
+        pointer-events: none;
+      }
+      #${CAPSULE_ID}.bg-visible {
+        display: flex;
+      }
+      #${CAPSULE_ID} .bg-pill {
+        pointer-events: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 11px;
+        border-radius: 999px;
+        border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+        background: var(--SmartThemeBlurTintColor, rgba(22, 22, 28, 0.9));
+        color: var(--SmartThemeBodyColor, #eee);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        backdrop-filter: blur(8px);
+        user-select: none;
+      }
+      #${CAPSULE_ID} .bg-pill:hover {
+        filter: brightness(1.12);
+      }
+      #${CAPSULE_ID} .bg-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #4cd964;
+        animation: bgGenPulse 1.4s infinite ease-in-out;
+      }
+      @keyframes bgGenPulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.4; transform: scale(0.8); }
+      }
+      #${PANEL_ID} {
+        pointer-events: auto;
+        width: 280px;
+        max-height: 260px;
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border-radius: 10px;
+        border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.2));
+        background: var(--SmartThemeBlurTintColor, rgba(20, 20, 26, 0.94));
+        color: var(--SmartThemeBodyColor, #eee);
+        font-size: 12px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(10px);
+        box-sizing: border-box;
+      }
+      #${PANEL_ID}.bg-open {
+        display: flex;
+      }
+      #${PANEL_ID} .bg-panel-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 4px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        font-weight: 600;
+      }
+      #${PANEL_ID} .bg-stop-all {
+        padding: 2px 6px;
+        border-radius: 4px;
+        border: 1px solid rgba(226, 85, 85, 0.45);
+        color: #ff7b7b;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      #${PANEL_ID} .bg-stop-all:hover {
+        background: rgba(226, 85, 85, 0.16);
+      }
+      #${PANEL_ID} .bg-task-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        overflow-y: auto;
+        max-height: 200px;
+      }
+      #${PANEL_ID} .bg-task-item {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 7px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.06);
+        cursor: pointer;
+      }
+      #${PANEL_ID} .bg-task-item:hover {
+        background: rgba(255, 255, 255, 0.11);
+      }
+      #${PANEL_ID} .bg-task-meta {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      #${PANEL_ID} .bg-task-name {
+        font-weight: 600;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #${PANEL_ID} .bg-task-sub {
+        font-size: 11px;
+        opacity: 0.72;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      #${PANEL_ID} .bg-task-stop {
+        flex-shrink: 0;
+        width: 22px;
+        height: 22px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 4px;
+        color: #ff7b7b;
+        opacity: 0.8;
+        cursor: pointer;
+      }
+      #${PANEL_ID} .bg-task-stop:hover {
+        opacity: 1;
+        background: rgba(226, 85, 85, 0.18);
+      }
+    `;
+    UI_DOC.head.appendChild(style);
+  }
+
+  function mountUI() {
+    if (!$(`#${STOP_BTN_ID}`).length && $('#mes_stop').length) {
+      const $stop = $(`
+        <div id="${STOP_BTN_ID}" class="interactable" title="停止当前聊天的后台生成" tabindex="0">
+          <i class="fa-solid fa-stop"></i>
+        </div>
+      `);
+      $stop.insertAfter('#mes_stop');
+      $stop.on('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        stopTasksForChat(computeCurrentChatKey());
+      });
+    }
+
+    if (!$(`#${CAPSULE_ID}`).length) {
+      const $capsule = $(`
+        <div id="${CAPSULE_ID}">
+          <div id="${PANEL_ID}"></div>
+          <div class="bg-pill" role="button" tabindex="0" title="查看后台生成任务">
+            <span class="bg-dot"></span>
+            <span class="bg-pill-text"></span>
+          </div>
+        </div>
+      `);
+      $(UI_DOC.body).append($capsule);
+
+      $capsule.on('click', '.bg-pill', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        panelExpanded = !panelExpanded;
+        renderCapsule();
+      });
+
+      $capsule.on('click', '.bg-stop-all', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        stopAllTasks();
+      });
+
+      $capsule.on('click', '.bg-task-stop', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = $(this).attr('data-bg-id');
+        if (id) stopTaskById(id);
+      });
+
+      $capsule.on('click', '.bg-task-item', function (e) {
+        if ($(e.target).closest('.bg-task-stop').length) return;
+        const id = $(this).attr('data-bg-id');
+        const task = id ? tasks.get(id) : null;
+        if (task) jumpToTask(task);
+      });
+    }
+  }
+
+  function syncCapsuleTimer(hasActive) {
+    if (hasActive && capsuleTickTimer === null) {
+      capsuleTickTimer = UI_WINDOW.setInterval(() => {
+        if (destroyed) return;
+        renderCapsule();
+      }, CAPSULE_TICK_INTERVAL_MS);
+    } else if (!hasActive && capsuleTickTimer !== null) {
+      UI_WINDOW.clearInterval(capsuleTickTimer);
+      capsuleTickTimer = null;
+    }
+  }
+
+  function renderCapsule() {
+    const active = getActiveTasks();
+    syncCapsuleTimer(active.length > 0);
+
+    const $capsule = $(`#${CAPSULE_ID}`);
+    const $panel = $(`#${PANEL_ID}`);
+    if (!$capsule.length) return;
+
+    if (active.length === 0) {
+      panelExpanded = false;
+      $capsule.removeClass('bg-visible');
+      $panel.removeClass('bg-open').empty();
+      return;
+    }
+
+    const currentKey = computeCurrentChatKey();
+    const otherCount = active.filter(t => t.chatKey !== currentKey).length;
+
+    // 有后台任务时显示胶囊（当前聊天有多个并发任务，或存在其他聊天的后台任务时尤其有用）
+    $capsule.addClass('bg-visible');
+    const pillLabel =
+      otherCount > 0 ? `后台 ${otherCount}/${active.length}` : `后台 ${active.length}`;
+    $capsule.find('.bg-pill-text').text(pillLabel);
+
+    if (!panelExpanded) {
+      $panel.removeClass('bg-open');
+      return;
+    }
+
+    const now = Date.now();
+    const rowsHtml = active
+      .map(t => {
+        const isHere = t.chatKey === currentKey;
+        const tag = t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : '发送';
+        const chars = t.text.length;
+        const elapsed = formatElapsed(now - t.startedAt);
+        const sub = `${isHere ? '当前 · ' : ''}${tag} · ${chars}字 · ${elapsed}`;
+        return `
+          <div class="bg-task-item" data-bg-id="${escapeHtml(t.id)}" title="${escapeHtml(t.fileName)}">
+            <div class="bg-task-meta">
+              <div class="bg-task-name">${escapeHtml(t.chName)}</div>
+              <div class="bg-task-sub">${escapeHtml(sub)}</div>
+            </div>
+            <span class="bg-task-stop" data-bg-id="${escapeHtml(t.id)}" title="中止该任务">
+              <i class="fa-solid fa-xmark"></i>
+            </span>
+          </div>
+        `;
+      })
+      .join('');
+
+    $panel.addClass('bg-open').html(`
+      <div class="bg-panel-head">
+        <span>后台生成 (${active.length})</span>
+        <span class="bg-stop-all" role="button">全部中止</span>
+      </div>
+      <div class="bg-task-list">${rowsHtml}</div>
+    `);
+  }
+
+  // ==================== 生命周期 ====================
+
+  function init() {
+    destroyed = false;
+    injectStyle();
+    mountUI();
+    installBridge();
+    bindGenerationEvents();
+
+    UI_DOC.addEventListener('keydown', onDocumentKeyDown, true);
+    UI_DOC.addEventListener('click', onDocumentClickCapture, true);
+
+    notifyBridgeState(computeCurrentChatKey());
+    renderCapsule();
+    console.log(LOG, '已加载');
+  }
+
+  function destroy() {
+    destroyed = true;
+    stopAllTasks();
+
+    if (capsuleTickTimer !== null) {
+      UI_WINDOW.clearInterval(capsuleTickTimer);
+      capsuleTickTimer = null;
+    }
+
+    for (const s of eventStoppers) {
+      try {
+        s?.stop?.();
+      } catch (_) {
+        // 忽略
+      }
+    }
+    eventStoppers.length = 0;
+
+    UI_DOC.removeEventListener('keydown', onDocumentKeyDown, true);
+    UI_DOC.removeEventListener('click', onDocumentClickCapture, true);
+
+    uninstallBridge();
+    $(`#${STOP_BTN_ID}`).remove();
+    $(`#${CAPSULE_ID}`).remove();
+    UI_DOC.getElementById(STYLE_ID)?.remove();
+  }
+
+  $(init);
+  $(window).on('pagehide', destroy);
+})();
