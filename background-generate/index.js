@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.6';
+  const VERSION = '0.2.7';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -713,11 +713,12 @@
     const shortFile = task.fileName.length > 26 ? `${task.fileName.slice(0, 26)}…` : task.fileName;
     const modeLabel =
       task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
+    const filePart = shortFile ? ` · ${shortFile}` : '';
     const toast = toastr.success(
-      `「${escapeHtml(task.chName)}」的后台${modeLabel}已完成（点击直达）<br><small style="opacity:0.75">${escapeHtml(shortFile)}</small>`,
+      `「${task.chName}」的后台${modeLabel}已完成（点击直达）${filePart}`,
       '后台生成',
       {
-        timeOut: 6000,
+        timeOut: 3000,
         onclick: () => {
           jumpToTask(task);
         },
