@@ -394,15 +394,21 @@
     style.id = STYLE_ID;
     style.textContent = `
       .${SYNC_BANNER_CLASS} {
-        display: flex;
+        position: absolute;
+        right: 18px;
+        bottom: 12px;
+        z-index: 10;
+        display: inline-flex;
         align-items: center;
-        gap: 8px;
+        gap: 6px;
         padding: 4px 10px;
-        margin-bottom: 6px;
-        font-size: 0.85em;
-        opacity: 0.78;
-        border-radius: 6px;
-        background: var(--black30a, rgba(0, 0, 0, 0.2));
+        font-size: 0.8em;
+        border-radius: 999px;
+        pointer-events: none;
+        background: var(--SmartThemeBlurTintColor, rgba(20, 20, 20, 0.88));
+        border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.15));
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        opacity: 0.9;
       }
       .${SPACER_CLASS} {
         box-sizing: border-box;
@@ -450,9 +456,9 @@
   }
 
   function setSyncBanner(text) {
-    const container = UI_DOCUMENT.getElementById('select_chat_div');
-    if (!container) return;
-    let banner = container.querySelector(`:scope > .${SYNC_BANNER_CLASS}`);
+    const popup = UI_DOCUMENT.getElementById('select_chat_popup');
+    if (!popup) return;
+    let banner = popup.querySelector(`:scope > .${SYNC_BANNER_CLASS}`);
     if (!text) {
       banner?.remove();
       return;
@@ -460,7 +466,7 @@
     if (!banner) {
       banner = UI_DOCUMENT.createElement('div');
       banner.className = SYNC_BANNER_CLASS;
-      container.prepend(banner);
+      popup.appendChild(banner);
     }
     banner.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span></span>`;
     banner.querySelector('span').textContent = text;
@@ -525,19 +531,21 @@
 
     container.textContent = '';
 
-    if (syncText) {
-      setSyncBanner(syncText);
-    }
-
     if (!items || items.length === 0) {
-      if (!syncText) {
-        const empty = UI_DOCUMENT.createElement('div');
-        empty.className = EMPTY_CLASS;
+      setSyncBanner('');
+      const empty = UI_DOCUMENT.createElement('div');
+      empty.className = EMPTY_CLASS;
+      if (syncText) {
+        empty.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span></span>`;
+        empty.querySelector('span').textContent = syncText;
+      } else {
         empty.textContent = '暂无聊天记录';
-        container.appendChild(empty);
       }
+      container.appendChild(empty);
       return;
     }
+
+    setSyncBanner(syncText);
 
     // 第一批：立即同步渲染前 15 条
     const firstEnd = Math.min(FIRST_BATCH_SIZE, items.length);
@@ -973,6 +981,7 @@
         activeToken++;
         cancelPendingRender();
         abortActiveRequests();
+        setSyncBanner('');
       });
 
     $(UI_DOCUMENT)
@@ -984,6 +993,7 @@
         activeToken++;
         cancelPendingRender();
         abortActiveRequests();
+        setSyncBanner('');
       });
 
     // 删除/重命名/新建聊天时同步标记缓存过期
@@ -1044,6 +1054,7 @@
     $('#select_chat_cross').off(`click${EVENT_NS}`);
     $('#select_chat_search').off(`input${EVENT_NS}`);
     $(UI_DOCUMENT).off(EVENT_NS);
+    setSyncBanner('');
     removeStyle();
     console.info(LOG, '已卸载');
   }
