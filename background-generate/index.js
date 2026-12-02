@@ -543,6 +543,10 @@
         : null;
 
     await enqueueWrite(task.chatKey, async () => {
+      // 若此时另一个并发任务正处于几十毫秒的 prompt 准备窗口（chat[] 临时弹出），先等其恢复再落盘
+      if (isPreppingPrompt()) {
+        await prepChain;
+      }
       const ctx = getContext();
 
       // 情况 1：落盘时仍在目标聊天且目标楼层仍在内存中 -> 直接更新内存并调用原生 saveChat()
@@ -781,277 +785,19 @@
     });
   }
 
-  async function launchBackgroundSend(userText) {
-    if (isSendStarting) return;
-    if (!isSingleCharChatReady()) return;
-
-    const ctx = getContext();
-    const ch = ctx.characters[ctx.characterId];
-    const fileName = getCurrentChatFileName(ctx);
-    if (!fileName) {
-      toastr.warning('当前聊天尚未初始化文件，无法后台发送', '后台生成');
-      return;
-    }
-
-    const hasUserText = Boolean(String(userText ?? '').trim());
-    const chatKey = makeChatKey(ch.avatar, fileName);
-    const generationId = `bg_send_${ctx.uuidv4()}`;
-    const startedAt = Date.now();
-    const useStream = isStreamingEnabled();
-
-    // 立即清空输入框，体感与原生一致
-    const $ta = $('#send_textarea');
-    if (hasUserText) {
-      $ta.val('');
-      $ta[0]?.dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
-    }
-
-    const task = {
-      id: generationId,
-      mode: 'send',
-      chatKey,
-      avatarUrl: ch.avatar,
-      chName: ch.name,
-      fileName,
-      targetMesId: -1,
-      swipeIndex: 0,
-      startedAt,
-      text: '',
-      reasoning: '',
-      reasoningStartedAt: null,
-      reasoningFinishedAt: null,
-      status: 'preparing',
-      lastRenderAt: 0,
-      renderTimer: null,
-      userText: hasUserText ? userText : '',
-    };
-
-    tasks.set(generationId, task);
-    isSendStarting = true;
-    notifyBridgeState(chatKey);
-    renderCapsule();
-
-    let genPromise;
-    try {
-      await serializePrep(async () => {
-        if (computeCurrentChatKey() !== chatKey) {
-          throw new Error('聊天已切换，取消本次发送');
-        }
-        const prepCtx = getContext();
-        const sendIfEmpty = String(prepCtx.chatCompletionSettings?.send_if_empty ?? '').trim();
-        const stripEmptyTrailingUser = !hasUserText && !sendIfEmpty;
-
-        let afterDataListener = null;
-        if (stripEmptyTrailingUser) {
-          afterDataListener = data => {
-            if (Array.isArray(data?.prompt) && data.prompt.length > 0) {
-              const lastP = data.prompt[data.prompt.length - 1];
-              if (lastP && lastP.role === 'user' && lastP.content === '') {
-                data.prompt.pop();
-              }
-            }
-          };
-          prepCtx.eventSource.once(prepCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
-        }
-
-        try {
-          const startedPromise = waitForGenerationStarted(generationId);
-
-          genPromise = generate({
-            generation_id: generationId,
-            user_input: hasUserText ? userText : '',
-            should_stream: useStream,
-            should_silence: true,
-            should_return_reasoning: true,
-          });
-
-          // 等待 prompt 组装完成（js_generation_started）或提前报错
-          await Promise.race([
-            startedPromise,
-            genPromise.then(
-              () => {},
-              err => {
-                throw err;
-              },
-            ),
-          ]);
-        } finally {
-          if (afterDataListener) {
-            prepCtx.eventSource.removeListener(prepCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
-          }
-        }
-
-        // prompt 已发出：立即把用户消息（若有）和 AI 占位消息写入当前聊天并落盘
-        const nowCtx = getContext();
-        const userMsg = hasUserText ? buildUserMessage(nowCtx, userText) : null;
-        const aiMsg = buildAiPlaceholder(nowCtx, ch, startedAt);
-
-        if (computeCurrentChatKey() === chatKey) {
-          if (userMsg) {
-            nowCtx.chat.push(userMsg);
-            const userMesId = nowCtx.chat.length - 1;
-            nowCtx.addOneMessage(userMsg, { forceId: userMesId, scroll: true });
-            try {
-              await nowCtx.eventSource.emit(nowCtx.eventTypes.MESSAGE_SENT, userMesId);
-            } catch (_) {
-              // 忽略
-            }
-          }
-
-          nowCtx.chat.push(aiMsg);
-          const aiMesId = nowCtx.chat.length - 1;
-          task.targetMesId = aiMesId;
-          nowCtx.addOneMessage(aiMsg, { forceId: aiMesId, scroll: true });
-          refreshSwipeUI(nowCtx, aiMesId);
-          nowCtx.scrollChatToBottom?.();
-          await nowCtx.saveChat();
-        } else {
-          // 极少数情况：在几十毫秒准备期就切走了
-          await enqueueWrite(chatKey, async () => {
-            const getRes = await UI_WINDOW.fetch('/api/chats/get', {
-              method: 'POST',
-              headers: nowCtx.getRequestHeaders(),
-              body: JSON.stringify({ ch_name: ch.name, file_name: fileName, avatar_url: ch.avatar }),
-              cache: 'no-cache',
-            });
-            if (getRes.ok) {
-              const rawChat = await getRes.json();
-              if (Array.isArray(rawChat) && rawChat.length > 0) {
-                const header = rawChat[0];
-                const messages = rawChat.slice(1);
-                if (userMsg) messages.push(userMsg);
-                messages.push(aiMsg);
-                task.targetMesId = messages.length - 1;
-                await UI_WINDOW.fetch('/api/chats/save', {
-                  method: 'POST',
-                  headers: nowCtx.getRequestHeaders(),
-                  body: JSON.stringify({
-                    ch_name: ch.name,
-                    file_name: fileName,
-                    avatar_url: ch.avatar,
-                    chat: [header, ...messages],
-                    force: false,
-                  }),
-                  cache: 'no-cache',
-                });
-              }
-            }
-          });
-        }
-
-        if (task.status === 'preparing') {
-          task.status = 'streaming';
-        }
-      });
-    } catch (err) {
-      console.error(LOG, '后台发送启动失败:', err);
-      tasks.delete(generationId);
-      isSendStarting = false;
-      // 尚未落盘前出错：恢复用户输入，不丢草稿
-      if (hasUserText && computeCurrentChatKey() === chatKey && !String($ta.val()).trim()) {
-        $ta.val(userText);
-        $ta[0]?.dispatchEvent(new UI_WINDOW.Event('input', { bubbles: true }));
-      }
-      notifyBridgeState(chatKey);
-      renderCapsule();
-      toastr.error(`后台发送失败：${err?.message || err}`, '后台生成');
-      return;
-    }
-
-    isSendStarting = false;
-    notifyBridgeState(chatKey);
-    renderCapsule();
-
-    // 后台等待生成完成（不阻塞 UI）
-    finalizeGenerationPromise(task, genPromise);
-  }
-
-  async function launchBackgroundSwipe(mesId) {
-    // 若当前正处于前一次发送/重生成的几十毫秒 prompt 组装窗口（chat[] 临时弹出），先等其恢复再读取与预留槽位
-    if (isPreppingPrompt()) {
-      await prepChain;
-      const latestMesId = getInterceptableLastSwipeMesId();
-      if (latestMesId === -1) return;
-      mesId = latestMesId;
-    }
-
-    if (!isSingleCharChatReady()) return;
-
-    const ctx = getContext();
-    const ch = ctx.characters[ctx.characterId];
-    const fileName = getCurrentChatFileName(ctx);
-    if (!fileName) return;
-
-    const msg = ctx.chat?.[mesId];
-    if (!msg || msg.is_user || msg.is_system) return;
-
-    ensureMessageSwipesInitialized(msg);
-    const newSwipeIndex = msg.swipes.length;
-    const chatKey = makeChatKey(ch.avatar, fileName);
-    const generationId = `bg_swipe_${ctx.uuidv4()}`;
-    const startedAt = Date.now();
-    const useStream = isStreamingEnabled();
-
-    // 立即预留新 Swipe 槽位并切到该槽位显示 "..."
-    const sendDate = ctx.humanizedDateTime();
-    const genStarted = new Date(startedAt).toISOString();
-    msg.swipes.push('...');
-    msg.swipe_info.push({
-      send_date: sendDate,
-      gen_started: genStarted,
-      gen_finished: null,
-      extra: {
-        api: ctx.mainApi,
-        model: ctx.getChatCompletionModel?.() || '',
-      },
-    });
-    msg.swipe_id = newSwipeIndex;
-    msg.mes = '...';
-    msg.gen_started = genStarted;
-    msg.gen_finished = null;
-    msg.extra = {
-      api: ctx.mainApi,
-      model: ctx.getChatCompletionModel?.() || '',
-    };
-
-    const task = {
-      id: generationId,
-      mode: 'swipe',
-      chatKey,
-      avatarUrl: ch.avatar,
-      chName: ch.name,
-      fileName,
-      targetMesId: mesId,
-      swipeIndex: newSwipeIndex,
-      startedAt,
-      text: '',
-      reasoning: '',
-      reasoningStartedAt: null,
-      reasoningFinishedAt: null,
-      status: 'preparing',
-      lastRenderAt: 0,
-      renderTimer: null,
-      userText: '',
-    };
-
-    // 同步注册任务，避免任何 await 间隙被误判为空闲
-    tasks.set(generationId, task);
-    notifyBridgeState(chatKey);
-    renderCapsule();
-
-    // 使用原生 addOneMessage({ type: 'swipe', forceId }) 原地刷新消息体、swipeid 与右下角计数，避免各步骤互相吞错
+  function rerenderMessageInPlace(ctx, mesId, msg, { scroll = false } = {}) {
     let rerenderedViaAddOne = false;
     try {
-      ctx.addOneMessage(msg, { type: 'swipe', forceId: mesId, scroll: false, showSwipes: true });
+      ctx.addOneMessage(msg, { type: "swipe", forceId: mesId, scroll, showSwipes: true });
       rerenderedViaAddOne = true;
     } catch (_) {
-      // 回退到 updateMessageBlock
+      // 回退
     }
     if (!rerenderedViaAddOne) {
       try {
         ctx.updateMessageBlock?.(mesId, msg, { rerenderMessage: true });
       } catch (_) {
-        $(`#chat .mes[mesid="${mesId}"] .mes_text`).html('...');
+        $(`#chat .mes[mesid="${mesId}"] .mes_text`).html("...");
       }
     }
     try {
@@ -1060,39 +806,192 @@
       // 忽略
     }
     refreshSwipeUI(ctx, mesId);
+  }
 
+  /**
+   * 统一后台生成引擎：send / regenerate / swipe 三种入口全部走同一套算法：
+   * 1. 若有前置 prompt 准备窗口正在执行，先等待其恢复 chat[]
+   * 2. 同步把占位 AI 楼层 / 新 Swipe 槽位写入 chat[] 并刷新 DOM，同时立即注册任务
+   * 3. 统一在 serializePrep 中临时弹出末尾 AI（及其前一条纯用户消息）组装 Prompt 并等待 js_generation_started
+   * 4. 恢复 chat[] 后异步落盘占位，交由 finalizeGenerationPromise 接管流式与最终写回
+   */
+  async function startBackgroundTask({ mode, userText = "", mesId = -1 }) {
+    if (isPreppingPrompt()) {
+      await prepChain;
+    }
+    if (!isSingleCharChatReady()) return;
+
+    const ctx = getContext();
+    const ch = ctx.characters[ctx.characterId];
+    const fileName = getCurrentChatFileName(ctx);
+    if (!fileName) {
+      if (mode === "send") {
+        toastr.warning("当前聊天尚未初始化文件，无法后台发送", "后台生成");
+      }
+      return;
+    }
+
+    const chatKey = makeChatKey(ch.avatar, fileName);
+    const chatArr = ctx.chat;
+    if (!Array.isArray(chatArr)) return;
+
+    // 入口态复核（等待 prepChain 后再次校验）
+    if (mode === "regenerate") {
+      if (isChatBusy(chatKey) || isNativeBusy() || isSendStarting) return;
+      const lastIdx = chatArr.length - 1;
+      const lastMsg = lastIdx >= 0 ? chatArr[lastIdx] : null;
+      if (lastMsg && !lastMsg.is_user && $(`.mes[mesid="${lastIdx}"] .mes_edit_done:visible`).length > 0) {
+        toastr.warning("请先完成消息编辑再重新生成。", "后台生成");
+        return;
+      }
+      if (!lastMsg || lastMsg.is_user) {
+        mode = "send";
+        userText = "";
+      } else {
+        mesId = lastIdx;
+      }
+    } else if (mode === "swipe") {
+      const latestMesId = getInterceptableLastSwipeMesId();
+      if (latestMesId === -1) return;
+      mesId = latestMesId;
+    }
+
+    const hasUserText = mode === "send" && Boolean(String(userText ?? "").trim());
+    const startedAt = Date.now();
+    const useStream = isStreamingEnabled();
+    const generationId = `bg_${mode}_${ctx.uuidv4()}`;
+    const $ta = $("#send_textarea");
+
+    let targetMesId = -1;
+    let swipeIndex = 0;
+
+    // 阶段 1：同步更新 chat[] 与 DOM（所有模式完成后，ctx.chat[targetMesId] 都是末尾目标 AI 楼层）
+    if (mode === "send") {
+      if (isSendStarting) return;
+      isSendStarting = true;
+
+      if (hasUserText) {
+        $ta.val("");
+        $ta[0]?.dispatchEvent(new UI_WINDOW.Event("input", { bubbles: true }));
+
+        const userMsg = buildUserMessage(ctx, userText);
+        chatArr.push(userMsg);
+        const userMesId = chatArr.length - 1;
+        ctx.addOneMessage(userMsg, { forceId: userMesId, scroll: true });
+        try {
+          ctx.eventSource.emit(ctx.eventTypes.MESSAGE_SENT, userMesId);
+        } catch (_) {
+          // 忽略
+        }
+      }
+
+      const aiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+      chatArr.push(aiMsg);
+      targetMesId = chatArr.length - 1;
+      swipeIndex = 0;
+      ctx.addOneMessage(aiMsg, { forceId: targetMesId, scroll: true });
+      refreshSwipeUI(ctx, targetMesId);
+      ctx.scrollChatToBottom?.();
+    } else if (mode === "regenerate") {
+      const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+      chatArr[mesId] = freshAiMsg;
+      targetMesId = mesId;
+      swipeIndex = 0;
+      rerenderMessageInPlace(ctx, targetMesId, freshAiMsg, { scroll: true });
+    } else if (mode === "swipe") {
+      const msg = chatArr[mesId];
+      if (!msg || msg.is_user || msg.is_system) return;
+      ensureMessageSwipesInitialized(msg);
+
+      const newSwipeIndex = msg.swipes.length;
+      const sendDate = ctx.humanizedDateTime();
+      const genStarted = new Date(startedAt).toISOString();
+      msg.swipes.push("...");
+      msg.swipe_info.push({
+        send_date: sendDate,
+        gen_started: genStarted,
+        gen_finished: null,
+        extra: {
+          api: ctx.mainApi,
+          model: ctx.getChatCompletionModel?.() || "",
+        },
+      });
+      msg.swipe_id = newSwipeIndex;
+      msg.mes = "...";
+      msg.gen_started = genStarted;
+      msg.gen_finished = null;
+      msg.extra = {
+        api: ctx.mainApi,
+        model: ctx.getChatCompletionModel?.() || "",
+      };
+
+      targetMesId = mesId;
+      swipeIndex = newSwipeIndex;
+      rerenderMessageInPlace(ctx, targetMesId, msg, { scroll: false });
+    }
+
+    // 阶段 2：同步注册任务并通知状态
+    const task = {
+      id: generationId,
+      mode,
+      chatKey,
+      avatarUrl: ch.avatar,
+      chName: ch.name,
+      fileName,
+      targetMesId,
+      swipeIndex,
+      startedAt,
+      text: "",
+      reasoning: "",
+      reasoningStartedAt: null,
+      reasoningFinishedAt: null,
+      status: "preparing",
+      lastRenderAt: 0,
+      renderTimer: null,
+      userText: hasUserText ? userText : "",
+    };
+
+    tasks.set(generationId, task);
+    if (mode === "send") {
+      isSendStarting = false;
+    }
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
+    // 阶段 3：统一串行组装 Prompt（几十毫秒），然后立刻放行
     let genPromise;
     try {
       await serializePrep(async () => {
         const nowCtx = getContext();
-        const chatArr = nowCtx.chat;
+        const liveChat = nowCtx.chat;
 
-        if (computeCurrentChatKey() !== chatKey || !Array.isArray(chatArr) || chatArr.length - 1 !== mesId) {
-          throw new Error('聊天已切换或楼层变化，取消本次 Swipe');
+        if (computeCurrentChatKey() !== chatKey || !Array.isArray(liveChat) || liveChat.length - 1 !== targetMesId) {
+          throw new Error("聊天已切换或楼层变化，取消本次生成");
         }
 
-        // 临时移除待刷新的最后一条 AI 消息（以及其前一条纯用户消息，交由 user_input 还原以保持 100% 原生 Prompt 与世界书激活）
-        let poppedAi = null;
+        const poppedAi = liveChat.pop();
         let poppedUser = null;
-        let swipeUserInput = '';
+        let promptUserInput = "";
         let stripEmptyTrailingUser = false;
 
-        poppedAi = chatArr.pop();
-        const prevMsg = chatArr[chatArr.length - 1];
+        const prevMsg = liveChat[liveChat.length - 1];
         if (prevMsg && prevMsg.is_user && !prevMsg.is_system && !prevMsg.extra?.image) {
-          poppedUser = chatArr.pop();
-          swipeUserInput = poppedUser.mes || '';
+          poppedUser = liveChat.pop();
+          promptUserInput = poppedUser.mes || "";
+        } else if (mode === "send" && !hasUserText) {
+          const sendIfEmpty = String(nowCtx.chatCompletionSettings?.send_if_empty ?? "").trim();
+          promptUserInput = sendIfEmpty;
+          stripEmptyTrailingUser = !sendIfEmpty;
         } else {
           stripEmptyTrailingUser = true;
         }
 
-        // 若前一条不是普通用户消息，移除 handlePresetPath 附加的空 user 轮次
         let afterDataListener = null;
         if (stripEmptyTrailingUser) {
           afterDataListener = data => {
             if (Array.isArray(data?.prompt) && data.prompt.length > 0) {
               const lastP = data.prompt[data.prompt.length - 1];
-              if (lastP && lastP.role === 'user' && lastP.content === '') {
+              if (lastP && lastP.role === "user" && lastP.content === "") {
                 data.prompt.pop();
               }
             }
@@ -1104,7 +1003,7 @@
           const startedPromise = waitForGenerationStarted(generationId);
           genPromise = generate({
             generation_id: generationId,
-            user_input: swipeUserInput,
+            user_input: promptUserInput,
             should_stream: useStream,
             should_silence: true,
             should_return_reasoning: true,
@@ -1123,36 +1022,62 @@
           if (afterDataListener) {
             nowCtx.eventSource.removeListener(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
           }
-          // 仅当仍停留在原聊天时才恢复 chatArr；若期间已切走（clearChat 会清空同一数组引用），绝不能污染新聊天
-          if (computeCurrentChatKey() === chatKey) {
-            if (poppedUser) chatArr.push(poppedUser);
-            if (poppedAi) chatArr.push(poppedAi);
+          if (computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat) {
+            if (poppedUser) liveChat.push(poppedUser);
+            if (poppedAi) liveChat.push(poppedAi);
           }
         }
 
-        if (task.status === 'preparing') {
-          task.status = 'streaming';
+        if (task.status === "preparing") {
+          task.status = "streaming";
         }
       });
     } catch (err) {
-      console.error(LOG, '后台 Swipe 启动失败:', err);
+      console.error(LOG, `后台 ${mode} 启动失败:`, err);
       tasks.delete(generationId);
+      // 若 Swipe 尚未开始就失败，回滚刚预留的空 "..." 槽位，避免残留空 Swipe
+      if (mode === "swipe" && computeCurrentChatKey() === chatKey) {
+        const curMsg = getContext().chat?.[targetMesId];
+        if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length > 1 && curMsg.swipes[swipeIndex] === "...") {
+          curMsg.swipes.splice(swipeIndex, 1);
+          if (Array.isArray(curMsg.swipe_info)) curMsg.swipe_info.splice(swipeIndex, 1);
+          curMsg.swipe_id = Math.min(curMsg.swipe_id, curMsg.swipes.length - 1);
+          curMsg.mes = curMsg.swipes[curMsg.swipe_id] ?? "";
+          rerenderMessageInPlace(getContext(), targetMesId, curMsg, { scroll: false });
+        }
+      }
       notifyBridgeState(chatKey);
       renderCapsule();
-      toastr.error(`后台 Swipe 失败：${err?.message || err}`, '后台生成');
+      toastr.error(`后台生成启动失败：${err?.message || err}`, "后台生成");
       return;
     }
 
     notifyBridgeState(chatKey);
     renderCapsule();
 
+    // 阶段 4：异步落盘占位，并接管生成完成与写回
     enqueueWrite(chatKey, async () => {
+      if (isPreppingPrompt()) {
+        await prepChain;
+      }
       if (computeCurrentChatKey() === chatKey) {
         await getContext().saveChat();
       }
     });
 
     finalizeGenerationPromise(task, genPromise);
+  }
+
+  function launchBackgroundSend(userText) {
+    return startBackgroundTask({ mode: "send", userText });
+  }
+
+  function launchBackgroundSwipe(mesId) {
+    return startBackgroundTask({ mode: "swipe", mesId });
+  }
+
+  function launchBackgroundRegenerate() {
+    return startBackgroundTask({ mode: "regenerate" });
   }
 
   function finalizeGenerationPromise(task, genPromise) {
@@ -1327,175 +1252,6 @@
       }
     }
     launchBackgroundRegenerate();
-  }
-
-  async function launchBackgroundRegenerate() {
-    // 等待期间不允许重新生成，且绝不入队（对齐原生）
-    if (isChatBusy(computeCurrentChatKey()) || isNativeBusy() || isSendStarting) return;
-    if (!shouldInterceptRegenerate()) return;
-
-    const ctx = getContext();
-    const ch = ctx.characters[ctx.characterId];
-    const fileName = getCurrentChatFileName(ctx);
-    if (!fileName) return;
-
-    const chatArr = ctx.chat;
-    const lastIdx = Array.isArray(chatArr) ? chatArr.length - 1 : -1;
-    const lastMsg = lastIdx >= 0 ? chatArr[lastIdx] : null;
-
-    // 正在编辑最后一条 AI 消息时禁止重生成（对齐 script.js L11631）
-    if (lastMsg && !lastMsg.is_user && $(`.mes[mesid="${lastIdx}"] .mes_edit_done:visible`).length > 0) {
-      toastr.warning('请先完成消息编辑再重新生成。', '后台生成');
-      return;
-    }
-
-    // 末尾是用户消息或空聊天时，原生重生成语义是生成新回复
-    if (!lastMsg || lastMsg.is_user) {
-      launchBackgroundSend('');
-      return;
-    }
-
-    const chatKey = makeChatKey(ch.avatar, fileName);
-    const generationId = `bg_regen_${ctx.uuidv4()}`;
-    const startedAt = Date.now();
-    const useStream = isStreamingEnabled();
-
-    // 原地重置该 AI 楼层为全新占位（清掉旧 swipes，与原生 delete+重生成一致）
-    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
-    chatArr[lastIdx] = freshAiMsg;
-
-    const task = {
-      id: generationId,
-      mode: 'regenerate',
-      chatKey,
-      avatarUrl: ch.avatar,
-      chName: ch.name,
-      fileName,
-      targetMesId: lastIdx,
-      swipeIndex: 0,
-      startedAt,
-      text: '',
-      reasoning: '',
-      reasoningStartedAt: null,
-      reasoningFinishedAt: null,
-      status: 'preparing',
-      lastRenderAt: 0,
-      renderTimer: null,
-      userText: '',
-    };
-
-    // 同步注册任务，避免任何 await 间隙被重复触发重生成
-    tasks.set(generationId, task);
-    notifyBridgeState(chatKey);
-    renderCapsule();
-
-    let rerenderedViaAddOne = false;
-    try {
-      ctx.addOneMessage(freshAiMsg, { type: 'swipe', forceId: lastIdx, scroll: true, showSwipes: true });
-      rerenderedViaAddOne = true;
-    } catch (_) {
-      // 回退
-    }
-    if (!rerenderedViaAddOne) {
-      try {
-        ctx.updateMessageBlock?.(lastIdx, freshAiMsg, { rerenderMessage: true });
-      } catch (_) {
-        $(`#chat .mes[mesid="${lastIdx}"] .mes_text`).html('...');
-      }
-    }
-    try {
-      ctx.updateReasoningUI?.(lastIdx, { reset: true });
-    } catch (_) {
-      // 忽略
-    }
-    refreshSwipeUI(ctx, lastIdx);
-
-    let genPromise;
-    try {
-      await serializePrep(async () => {
-        const nowCtx = getContext();
-        const liveChat = nowCtx.chat;
-
-        if (computeCurrentChatKey() !== chatKey || !Array.isArray(liveChat) || liveChat.length - 1 !== lastIdx) {
-          throw new Error('聊天已切换或楼层变化，取消本次重新生成');
-        }
-
-        let poppedAi = liveChat.pop();
-        let poppedUser = null;
-        let regenUserInput = '';
-        let stripEmptyTrailingUser = false;
-
-        const prevMsg = liveChat[liveChat.length - 1];
-        if (prevMsg && prevMsg.is_user && !prevMsg.is_system && !prevMsg.extra?.image) {
-          poppedUser = liveChat.pop();
-          regenUserInput = poppedUser.mes || '';
-        } else {
-          stripEmptyTrailingUser = true;
-        }
-
-        let afterDataListener = null;
-        if (stripEmptyTrailingUser) {
-          afterDataListener = data => {
-            if (Array.isArray(data?.prompt) && data.prompt.length > 0) {
-              const lastP = data.prompt[data.prompt.length - 1];
-              if (lastP && lastP.role === 'user' && lastP.content === '') {
-                data.prompt.pop();
-              }
-            }
-          };
-          nowCtx.eventSource.once(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
-        }
-
-        try {
-          const startedPromise = waitForGenerationStarted(generationId);
-          genPromise = generate({
-            generation_id: generationId,
-            user_input: regenUserInput,
-            should_stream: useStream,
-            should_silence: true,
-            should_return_reasoning: true,
-          });
-
-          await Promise.race([
-            startedPromise,
-            genPromise.then(
-              () => {},
-              err => {
-                throw err;
-              },
-            ),
-          ]);
-        } finally {
-          if (afterDataListener) {
-            nowCtx.eventSource.removeListener(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
-          }
-          if (computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat) {
-            if (poppedUser) liveChat.push(poppedUser);
-            if (poppedAi) liveChat.push(poppedAi);
-          }
-        }
-
-        if (task.status === 'preparing') {
-          task.status = 'streaming';
-        }
-      });
-    } catch (err) {
-      console.error(LOG, '后台重新生成启动失败:', err);
-      tasks.delete(generationId);
-      notifyBridgeState(chatKey);
-      renderCapsule();
-      toastr.error(`后台重新生成失败：${err?.message || err}`, '后台生成');
-      return;
-    }
-
-    notifyBridgeState(chatKey);
-    renderCapsule();
-    enqueueWrite(chatKey, async () => {
-      if (computeCurrentChatKey() === chatKey) {
-        await getContext().saveChat();
-      }
-    });
-    finalizeGenerationPromise(task, genPromise);
   }
 
   function getInterceptableLastSwipeMesId() {
