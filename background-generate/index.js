@@ -676,7 +676,8 @@
 
   function showCompletionToast(task) {
     const shortFile = task.fileName.length > 26 ? `${task.fileName.slice(0, 26)}…` : task.fileName;
-    const modeLabel = task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : '回复';
+    const modeLabel =
+      task.mode === 'swipe' ? `Swipe #${task.swipeIndex + 1}` : task.mode === 'regenerate' ? '重生成' : '回复';
     const toast = toastr.success(
       `「${escapeHtml(task.chName)}」的后台${modeLabel}已完成（点击直达）<br><small style="opacity:0.75">${escapeHtml(shortFile)}</small>`,
       '后台生成',
@@ -1272,6 +1273,203 @@
     return true;
   }
 
+  function shouldInterceptRegenerate() {
+    if (isSendStarting) return false;
+    if (!isSingleCharChatReady()) return false;
+    if (isPopupOpen()) return false;
+    if (isNativeBusy()) return false;
+    const ctx = getContext();
+    if (!getCurrentChatFileName(ctx)) return false;
+    return true;
+  }
+
+  async function handleCtrlEnterRegenerate() {
+    const ctx = getContext();
+    const skipConfirm = ctx.accountStorage?.getItem?.('RegenerateWithCtrlEnter') === 'true';
+    if (!skipConfirm && ctx.Popup?.show?.confirm) {
+      let dontAskAgain = false;
+      const confirmed = await ctx.Popup.show.confirm(
+        'Regenerate Message',
+        'Are you sure you want to regenerate the latest message?',
+        {
+          customInputs: [{ id: 'regenerateWithCtrlEnter', label: "Don't ask again" }],
+          onClose: popup => {
+            dontAskAgain = Boolean(popup?.inputResults?.get?.('regenerateWithCtrlEnter') ?? false);
+          },
+        },
+      );
+      if (!confirmed) return;
+      if (dontAskAgain) {
+        ctx.accountStorage?.setItem?.('RegenerateWithCtrlEnter', 'true');
+      }
+    }
+    launchBackgroundRegenerate();
+  }
+
+  async function launchBackgroundRegenerate() {
+    // 等待期间不允许重新生成，且绝不入队（对齐原生）
+    if (isChatBusy(computeCurrentChatKey()) || isNativeBusy() || isSendStarting) return;
+    if (!shouldInterceptRegenerate()) return;
+
+    const ctx = getContext();
+    const ch = ctx.characters[ctx.characterId];
+    const fileName = getCurrentChatFileName(ctx);
+    if (!fileName) return;
+
+    const chatArr = ctx.chat;
+    const lastIdx = Array.isArray(chatArr) ? chatArr.length - 1 : -1;
+    const lastMsg = lastIdx >= 0 ? chatArr[lastIdx] : null;
+
+    // 正在编辑最后一条 AI 消息时禁止重生成（对齐 script.js L11631）
+    if (lastMsg && !lastMsg.is_user && $(`.mes[mesid="${lastIdx}"] .mes_edit_done:visible`).length > 0) {
+      toastr.warning('请先完成消息编辑再重新生成。', '后台生成');
+      return;
+    }
+
+    // 末尾是用户消息或空聊天时，原生重生成语义是生成新回复
+    if (!lastMsg || lastMsg.is_user) {
+      launchBackgroundSend('');
+      return;
+    }
+
+    const chatKey = makeChatKey(ch.avatar, fileName);
+    const generationId = `bg_regen_${ctx.uuidv4()}`;
+    const startedAt = Date.now();
+    const useStream = isStreamingEnabled();
+
+    // 原地重置该 AI 楼层为全新占位（清掉旧 swipes，与原生 delete+重生成一致）
+    const freshAiMsg = buildAiPlaceholder(ctx, ch, startedAt);
+    chatArr[lastIdx] = freshAiMsg;
+
+    let rerenderedViaAddOne = false;
+    try {
+      ctx.addOneMessage(freshAiMsg, { type: 'swipe', forceId: lastIdx, scroll: true, showSwipes: true });
+      rerenderedViaAddOne = true;
+    } catch (_) {
+      // 回退
+    }
+    if (!rerenderedViaAddOne) {
+      try {
+        ctx.updateMessageBlock?.(lastIdx, freshAiMsg, { rerenderMessage: true });
+      } catch (_) {
+        $(`#chat .mes[mesid="${lastIdx}"] .mes_text`).html('...');
+      }
+    }
+    try {
+      ctx.updateReasoningUI?.(lastIdx, { reset: true });
+    } catch (_) {
+      // 忽略
+    }
+    refreshSwipeUI(ctx, lastIdx);
+    await ctx.saveChat();
+
+    const task = {
+      id: generationId,
+      mode: 'regenerate',
+      chatKey,
+      avatarUrl: ch.avatar,
+      chName: ch.name,
+      fileName,
+      targetMesId: lastIdx,
+      swipeIndex: 0,
+      startedAt,
+      text: '',
+      reasoning: '',
+      reasoningStartedAt: null,
+      reasoningFinishedAt: null,
+      status: 'preparing',
+      lastRenderAt: 0,
+      renderTimer: null,
+      userText: '',
+    };
+
+    tasks.set(generationId, task);
+    notifyBridgeState(chatKey);
+    renderCapsule();
+
+    let genPromise;
+    try {
+      await serializePrep(async () => {
+        const nowCtx = getContext();
+        const liveChat = nowCtx.chat;
+
+        if (computeCurrentChatKey() !== chatKey || !Array.isArray(liveChat) || liveChat.length - 1 !== lastIdx) {
+          throw new Error('聊天已切换或楼层变化，取消本次重新生成');
+        }
+
+        let poppedAi = liveChat.pop();
+        let poppedUser = null;
+        let regenUserInput = '';
+        let stripEmptyTrailingUser = false;
+
+        const prevMsg = liveChat[liveChat.length - 1];
+        if (prevMsg && prevMsg.is_user && !prevMsg.is_system && !prevMsg.extra?.image) {
+          poppedUser = liveChat.pop();
+          regenUserInput = poppedUser.mes || '';
+        } else {
+          stripEmptyTrailingUser = true;
+        }
+
+        let afterDataListener = null;
+        if (stripEmptyTrailingUser) {
+          afterDataListener = data => {
+            if (Array.isArray(data?.prompt) && data.prompt.length > 0) {
+              const lastP = data.prompt[data.prompt.length - 1];
+              if (lastP && lastP.role === 'user' && lastP.content === '') {
+                data.prompt.pop();
+              }
+            }
+          };
+          nowCtx.eventSource.once(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
+        }
+
+        try {
+          const startedPromise = waitForGenerationStarted(generationId);
+          genPromise = generate({
+            generation_id: generationId,
+            user_input: regenUserInput,
+            should_stream: useStream,
+            should_silence: true,
+            should_return_reasoning: true,
+          });
+
+          await Promise.race([
+            startedPromise,
+            genPromise.then(
+              () => {},
+              err => {
+                throw err;
+              },
+            ),
+          ]);
+        } finally {
+          if (afterDataListener) {
+            nowCtx.eventSource.removeListener(nowCtx.eventTypes.GENERATE_AFTER_DATA, afterDataListener);
+          }
+          if (computeCurrentChatKey() === chatKey && nowCtx.chat === liveChat) {
+            if (poppedUser) liveChat.push(poppedUser);
+            if (poppedAi) liveChat.push(poppedAi);
+          }
+        }
+
+        if (task.status === 'preparing') {
+          task.status = 'streaming';
+        }
+      });
+    } catch (err) {
+      console.error(LOG, '后台重新生成启动失败:', err);
+      tasks.delete(generationId);
+      notifyBridgeState(chatKey);
+      renderCapsule();
+      toastr.error(`后台重新生成失败：${err?.message || err}`, '后台生成');
+      return;
+    }
+
+    notifyBridgeState(chatKey);
+    renderCapsule();
+    finalizeGenerationPromise(task, genPromise);
+  }
+
   function getInterceptableLastSwipeMesId() {
     if (!isSingleCharChatReady() || isPopupOpen() || isNativeBusy()) return -1;
     const ctx = getContext();
@@ -1307,13 +1505,31 @@
       if (e.ctrlKey) {
         // 正在编辑消息或思考过程时，Ctrl+Enter 是保存编辑，不拦截
         if ($('.mes_edit_done:visible, .mes_reasoning_edit_done:visible').length > 0) return;
-        // 非空时 Ctrl+Enter 等同于发送（即使输入框未聚焦）；空输入时 Ctrl+Enter 是 Regenerate，放行走原生
-        if (!shouldInterceptSend({ allowEmpty: false })) return;
 
         const text = String($('#send_textarea').val() ?? '');
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        launchBackgroundSend(text);
+        if (text.trim() !== '') {
+          // 非空时 Ctrl+Enter 等同于发送（即使输入框未聚焦）
+          if (!shouldInterceptSend({ allowEmpty: false })) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          launchBackgroundSend(text);
+          return;
+        }
+
+        // 空输入时 Ctrl+Enter 是 Regenerate：当前聊天等待中禁止触发（不入队），空闲时走后台重生成
+        if (isSingleCharChatReady() && !isPopupOpen() && !isNativeBusy()) {
+          if (isChatBusy(computeCurrentChatKey())) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            return;
+          }
+          if (shouldInterceptRegenerate()) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            handleCtrlEnterRegenerate();
+            return;
+          }
+        }
         return;
       }
 
@@ -1360,6 +1576,26 @@
       e.stopImmediatePropagation();
       launchBackgroundSend(text);
       return;
+    }
+
+    // 3. 拦截选项菜单的「重新生成」（#option_regenerate）：等待中直接禁止，空闲时走后台重生成（绝不入队）
+    const regenBtn = targetEl.closest('#option_regenerate');
+    if (regenBtn) {
+      if (isSingleCharChatReady() && !isPopupOpen() && !isNativeBusy()) {
+        if (isChatBusy(computeCurrentChatKey())) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          $('#options').hide();
+          return;
+        }
+        if (shouldInterceptRegenerate()) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          $('#options').hide();
+          launchBackgroundRegenerate();
+          return;
+        }
+      }
     }
 
     // 2. 拦截最后一条 AI 消息的「末尾新建 Swipe」（.last_mes .swipe_right）
@@ -1769,7 +2005,8 @@
     const activeHtml = active
       .map(t => {
         const isHere = t.chatKey === currentKey;
-        const tag = t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : '发送';
+        const tag =
+          t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : t.mode === 'regenerate' ? '重生成' : '发送';
         const chars = t.text.length;
         const elapsed = formatElapsed(now - t.startedAt);
         const sub = `${isHere ? '当前 · ' : ''}${tag} · ${chars}字 · ${elapsed}`;
@@ -1789,7 +2026,8 @@
 
     const recentHtml = recentTasks
       .map(t => {
-        const tag = t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : '发送';
+        const tag =
+          t.mode === 'swipe' ? `Swipe #${t.swipeIndex + 1}` : t.mode === 'regenerate' ? '重生成' : '发送';
         const ago = formatElapsed(now - t.finishedAt);
         const sub = `${tag} · ${t.chars}字 · ${ago}前`;
         const badgeClass = t.status === 'done' ? 'bg-done' : t.status === 'stopped' ? 'bg-stopped' : 'bg-error';
