@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.3.0';
+  const VERSION = '0.3.1';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -1689,14 +1689,33 @@
 
       const taEl = UI_DOC.getElementById('send_textarea');
       if (!taEl || UI_DOC.activeElement !== taEl) return;
+
+      const text = String($(taEl).val() ?? '');
+      // 当前聊天正在后台生成（或刚启动发送）时：
+      // - 空输入按 Enter 必须吞掉（无事发生），否则会穿透给原生 sendTextareaMessage() 隐藏 Swipe 箭头并触发连续第二条助手回复
+      // - 非空输入按 Enter 放行给 message-queue 入队
+      if (isSendStarting || (isChatBusy(computeCurrentChatKey()) && !text.trim())) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+
       // 原生在 send_textarea 聚焦时，空输入按 Enter 也会触发 sendTextareaMessage()（Continue 情况已在 shouldInterceptSend 排除）
       if (!shouldInterceptSend({ allowEmpty: true })) return;
 
-      const text = String($(taEl).val() ?? '');
       e.preventDefault();
       e.stopImmediatePropagation();
       launchBackgroundSend(text);
       return;
+    }
+
+    // 1.5 当前聊天正在后台生成时，屏蔽 Alt+Enter（原生 Continue），避免穿透触发原生生成
+    if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.metaKey) {
+      if (isSendStarting || isChatBusy(computeCurrentChatKey())) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
     }
 
     // 2. 键盘左右箭头（在 prompt 组装的 ~30ms 窗口内延迟执行，防止原生 swipe() 读到临时 pop 后的 chat[] 导致 swipeState 卡死）
@@ -1753,8 +1772,13 @@
     // 1. 拦截正常发送按钮（#send_but），支持带文本发送与空输入触发 AI 回复
     const sendBtn = targetEl.closest('#send_but');
     if (sendBtn) {
-      if (!shouldInterceptSend({ allowEmpty: true })) return;
       const text = String($('#send_textarea').val() ?? '');
+      if (isSendStarting || (isChatBusy(computeCurrentChatKey()) && !text.trim())) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (!shouldInterceptSend({ allowEmpty: true })) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       launchBackgroundSend(text);
