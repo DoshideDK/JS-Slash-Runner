@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.4';
+  const VERSION = '0.2.5';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -1474,25 +1474,22 @@
       }
     }
 
-    // 2. 拦截最后一条 AI 消息的「末尾新建 Swipe」（.last_mes .swipe_right / .swipe_left 在 prep 窗口内延迟执行）
-    // 仅拦截用户真实点击（e.isTrusted）：键盘 ArrowRight 已在 onDocumentKeyDown 处理；
-    // 若拦截非 trusted 点击，会误捕获 RossAscends-mods.js 的 $('.swipe_right:last').trigger('click')，
-    // 在 jQuery 刚把 swipe_id 切到最后一条后立刻触发原生 elem.click()，导致划到最后一条时误触发新 roll。
-    const swipeLeft = targetEl.closest('.last_mes .swipe_left');
-    if (swipeLeft && e.isTrusted && isPreppingPrompt()) {
-      const originChatKey = computeCurrentChatKey();
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      prepChain.finally(() => {
-        if (destroyed || computeCurrentChatKey() !== originChatKey) return;
-        $('.swipe_left:last').trigger('click');
-      });
-      return;
-    }
+    // .last_mes .swipe_right / .swipe_left 已由 bindPrioritySwipeHandlers 在 jQuery 队列最前端统一接管
+  }
 
-    const swipeRight = targetEl.closest('.last_mes .swipe_right');
-    if (swipeRight) {
-      if (!e.isTrusted && Date.now() < ignoreSyntheticSwipeRightUntil) return;
+  /**
+   * 将本插件的 .last_mes .swipe_right / .swipe_left jQuery 委托处理器插到 $(UI_DOC) 事件队列最前端，
+   * 确保无论是真实鼠标点击还是 RossAscends-mods.js 的 $('.swipe_right:last').trigger('click')，
+   * 都在 SillyTavern 原生 swipe() 之前先经过我们判断，彻底杜绝原生 swipe() 先跑把 swipeState / is_send_press 锁死。
+   */
+  function bindPrioritySwipeHandlers() {
+    const $doc = $(UI_DOC);
+    $doc.off('.bgGenSwipe');
+
+    const handleSwipeRight = function (e) {
+      if (!e.isTrusted && Date.now() < ignoreSyntheticSwipeRightUntil) {
+        return;
+      }
       if (isPreppingPrompt()) {
         const originChatKey = computeCurrentChatKey();
         e.preventDefault();
@@ -1503,34 +1500,67 @@
           if (mesId !== -1) {
             launchBackgroundSwipe(mesId);
           } else if (hasExistingNextSwipe()) {
-            ignoreSyntheticSwipeRightUntil = Date.now() + 200;
+            ignoreSyntheticSwipeRightUntil = Date.now() + 250;
             $('.swipe_right:last').trigger('click');
-          } else {
-            console.warn(LOG, '[诊断] prep 后点击 .swipe_right 既未拦截也无下一条已有 Swipe:', diagnoseSwipeIntercept());
           }
         });
         return;
       }
-      const mesEl = swipeRight.closest('.mes');
+
+      const mesEl = this.closest('.mes');
       if (!mesEl) return;
       const mesId = Number(mesEl.getAttribute('mesid'));
       const interceptableId = getInterceptableLastSwipeMesId();
-      if (interceptableId === -1 || mesId !== interceptableId) {
-        if (!hasExistingNextSwipe()) {
-          console.warn(LOG, '[诊断] click .swipe_right 未拦截:', {
-            isTrusted: e.isTrusted,
-            mesId,
-            interceptableId,
-            ...diagnoseSwipeIntercept(),
-          });
-        }
+
+      if (interceptableId !== -1 && mesId === interceptableId) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        launchBackgroundSwipe(mesId);
         return;
       }
 
+      // 放行翻到下一条已有 Swipe（例如 2/3 -> 3/3），短暂屏蔽紧随其后的 jQuery 尾部原生 elem.click()
+      if (hasExistingNextSwipe()) {
+        ignoreSyntheticSwipeRightUntil = Date.now() + 250;
+      }
+    };
+
+    const handleSwipeLeft = function (e) {
+      if (!isPreppingPrompt()) return;
+      const originChatKey = computeCurrentChatKey();
       e.preventDefault();
       e.stopImmediatePropagation();
-      launchBackgroundSwipe(mesId);
+      prepChain.finally(() => {
+        if (destroyed || computeCurrentChatKey() !== originChatKey) return;
+        $('.swipe_left:last').trigger('click');
+      });
+    };
+
+    $doc.on('click.bgGenSwipe', '.last_mes .swipe_right', handleSwipeRight);
+    $doc.on('click.bgGenSwipe', '.last_mes .swipe_left', handleSwipeLeft);
+
+    // 将刚绑定的两个 bgGenSwipe 委托挪到 click 队列最前面（早于 script.js L11146）
+    try {
+      const jq = UI_WINDOW.jQuery || $;
+      const clickEvents = jq?._data?.(UI_DOC, 'events')?.click;
+      if (Array.isArray(clickEvents) && clickEvents.length >= 2) {
+        const ours = [];
+        for (let i = clickEvents.length - 1; i >= 0; i--) {
+          if (clickEvents[i]?.namespace === 'bgGenSwipe') {
+            ours.unshift(clickEvents.splice(i, 1)[0]);
+          }
+        }
+        if (ours.length > 0) {
+          clickEvents.unshift(...ours);
+        }
+      }
+    } catch (err) {
+      console.warn(LOG, '提升 swipe 处理器优先级失败，使用捕获兜底:', err);
     }
+  }
+
+  function unbindPrioritySwipeHandlers() {
+    $(UI_DOC).off('.bgGenSwipe');
   }
 
   // ==================== UI：独立停止按钮 + 后台任务胶囊 ====================
@@ -2026,6 +2056,7 @@
 
     UI_DOC.addEventListener('keydown', onDocumentKeyDown, true);
     UI_DOC.addEventListener('click', onDocumentClickCapture, true);
+    bindPrioritySwipeHandlers();
 
     notifyBridgeState(computeCurrentChatKey());
     renderCapsule();
@@ -2052,6 +2083,7 @@
 
     UI_DOC.removeEventListener('keydown', onDocumentKeyDown, true);
     UI_DOC.removeEventListener('click', onDocumentClickCapture, true);
+    unbindPrioritySwipeHandlers();
 
     uninstallBridge();
     $(`#${STOP_BTN_ID}`).remove();
