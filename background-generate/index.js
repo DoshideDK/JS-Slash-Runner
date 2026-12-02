@@ -63,6 +63,7 @@
   let isSendStarting = false;
 
   let panelExpanded = false;
+  let recentExpanded = false;
   let capsuleTickTimer = null;
   let destroyed = false;
 
@@ -1531,9 +1532,23 @@
         background: rgba(255, 255, 255, 0.1);
       }
       #${PANEL_ID} .bg-section-label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
         font-size: 11px;
-        opacity: 0.62;
+        opacity: 0.72;
         margin-top: 2px;
+        flex-shrink: 0;
+      }
+      #${PANEL_ID} .bg-section-toggle {
+        cursor: pointer;
+        padding: 3px 4px;
+        border-radius: 4px;
+        user-select: none;
+      }
+      #${PANEL_ID} .bg-section-toggle:hover {
+        opacity: 1;
+        background: rgba(255, 255, 255, 0.08);
       }
       #${PANEL_ID} .bg-empty-tip {
         padding: 8px 4px;
@@ -1546,7 +1561,15 @@
         flex-direction: column;
         gap: 5px;
         overflow-y: auto;
-        max-height: 240px;
+        min-height: 0;
+      }
+      #${PANEL_ID} .bg-active-list {
+        flex-shrink: 0;
+        max-height: 180px;
+      }
+      #${PANEL_ID} .bg-recent-list {
+        flex: 1 1 auto;
+        max-height: 150px;
       }
       #${PANEL_ID} .bg-task-item {
         display: flex;
@@ -1666,6 +1689,14 @@
         e.preventDefault();
         e.stopPropagation();
         recentTasks.length = 0;
+        recentExpanded = false;
+        renderCapsule();
+      });
+
+      $capsule.on('click', '.bg-section-toggle', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        recentExpanded = !recentExpanded;
         renderCapsule();
       });
 
@@ -1789,10 +1820,17 @@
       bodyHtml = '<div class="bg-empty-tip">当前无后台任务。单角色卡正常发送或末尾新建 Swipe 将自动在后台运行，可随时切分支或切卡。</div>';
     } else {
       if (active.length > 0) {
-        bodyHtml += `<div class="bg-section-label">进行中 (${active.length})</div><div class="bg-task-list">${activeHtml}</div>`;
+        bodyHtml += `<div class="bg-section-label"><span>进行中 (${active.length})</span></div><div class="bg-task-list bg-active-list">${activeHtml}</div>`;
+      } else {
+        bodyHtml += '<div class="bg-empty-tip">当前无进行中的后台任务</div>';
       }
       if (recentTasks.length > 0) {
-        bodyHtml += `<div class="bg-section-label">最近记录 (${recentTasks.length})</div><div class="bg-task-list">${recentHtml}</div>`;
+        const arrow = recentExpanded ? '▾' : '▸';
+        const unreadHint = unreadCount > 0 ? ` · ${unreadCount}未读` : '';
+        bodyHtml += `<div class="bg-section-label bg-section-toggle" role="button" tabindex="0"><span>${arrow} 历史记录 (${recentTasks.length}${unreadHint})</span></div>`;
+        if (recentExpanded) {
+          bodyHtml += `<div class="bg-task-list bg-recent-list">${recentHtml}</div>`;
+        }
       }
     }
 
