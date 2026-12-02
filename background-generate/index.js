@@ -152,10 +152,36 @@
     return Boolean(lastMsg && !lastMsg.is_user && !lastMsg.is_system);
   }
 
-  function refreshSwipeUI(ctx = getContext()) {
+  function refreshSwipeUI(ctx = getContext(), mesId = undefined) {
     try {
       ctx.swipe?.show?.();
+    } catch (_) {
+      // 忽略
+    }
+    try {
       ctx.swipe?.refresh?.(true);
+    } catch (_) {
+      // 忽略
+    }
+    // 兜底直接同步 DOM（兼容不支持 ctx.swipe 或 refreshSwipeButtons 未更新计数的 SillyTavern 版本）
+    try {
+      $(UI_DOC.body).removeClass('hideAllSwipeButtons');
+      const targetId = typeof mesId === 'number' ? mesId : (Array.isArray(ctx.chat) ? ctx.chat.length - 1 : -1);
+      if (targetId >= 0 && ctx.chat?.[targetId]) {
+        const msg = ctx.chat[targetId];
+        if (!msg.is_user && !msg.is_system) {
+          ensureMessageSwipesInitialized(msg);
+          const $mes = $(`#chat .mes[mesid="${targetId}"]`);
+          if ($mes.length) {
+            const total = msg.swipes.length;
+            const cur = msg.swipe_id;
+            $mes.attr('swipeid', String(cur));
+            $mes.toggleClass('swipes_visible', total > 1);
+            $mes.toggleClass('last_swipe', cur >= total - 1);
+            $mes.find('.swipes-counter').text(`${cur + 1}/${total}`).prop('hidden', false);
+          }
+        }
+      }
     } catch (_) {
       // 忽略
     }
@@ -414,6 +440,9 @@
 
     // 仅当用户当前正停在该 swipe 槽位上时，同步顶层字段并刷新 DOM
     if (msg.swipe_id !== task.swipeIndex) {
+      if (isFinal) {
+        refreshSwipeUI(ctx, task.targetMesId);
+      }
       return;
     }
 
@@ -446,13 +475,13 @@
           // 忽略
         }
       }
-      refreshSwipeUI(ctx);
+      refreshSwipeUI(ctx, task.targetMesId);
     } else {
       const html = ctx.messageFormatting(displayText, task.chName, false, false, task.targetMesId);
       $mes.find('.mes_text').html(html);
       if (task.reasoning) {
         try {
-          ctx.updateReasoningUI(task.targetMesId);
+          ctx.updateReasoningUI?.(task.targetMesId);
         } catch (_) {
           // 忽略
         }
@@ -862,7 +891,7 @@
           const aiMesId = nowCtx.chat.length - 1;
           task.targetMesId = aiMesId;
           nowCtx.addOneMessage(aiMsg, { forceId: aiMesId, scroll: true });
-          refreshSwipeUI(nowCtx);
+          refreshSwipeUI(nowCtx, aiMesId);
           nowCtx.scrollChatToBottom?.();
           await nowCtx.saveChat();
         } else {
@@ -966,14 +995,27 @@
       model: ctx.getChatCompletionModel?.() || '',
     };
 
+    // 使用原生 addOneMessage({ type: 'swipe', forceId }) 原地刷新消息体、swipeid 与右下角计数，避免各步骤互相吞错
+    let rerenderedViaAddOne = false;
     try {
-      $(`#chat .mes[mesid="${mesId}"]`).attr('swipeid', msg.swipe_id);
-      ctx.updateMessageBlock(mesId, msg, { rerenderMessage: true });
-      ctx.updateReasoningUI(mesId, { reset: true });
-      refreshSwipeUI(ctx);
+      ctx.addOneMessage(msg, { type: 'swipe', forceId: mesId, scroll: false, showSwipes: true });
+      rerenderedViaAddOne = true;
+    } catch (_) {
+      // 回退到 updateMessageBlock
+    }
+    if (!rerenderedViaAddOne) {
+      try {
+        ctx.updateMessageBlock?.(mesId, msg, { rerenderMessage: true });
+      } catch (_) {
+        $(`#chat .mes[mesid="${mesId}"] .mes_text`).html('...');
+      }
+    }
+    try {
+      ctx.updateReasoningUI?.(mesId, { reset: true });
     } catch (_) {
       // 忽略
     }
+    refreshSwipeUI(ctx, mesId);
     await ctx.saveChat();
 
     const task = {
@@ -1168,6 +1210,20 @@
       }),
     );
 
+    if (tavern_events.MESSAGE_SWIPED) {
+      eventStoppers.push(
+        eventOn(tavern_events.MESSAGE_SWIPED, swipedMesId => {
+          const currentKey = computeCurrentChatKey();
+          const activeHere = getActiveTasksForChat(currentKey);
+          for (const task of activeHere) {
+            if (task.targetMesId === Number(swipedMesId) && task.status === 'streaming') {
+              applyTaskProgressToLiveChat(task, { isFinal: false });
+            }
+          }
+        }),
+      );
+    }
+
     eventStoppers.push(
       eventOn(tavern_events.CHAT_CHANGED, () => {
         const currentKey = computeCurrentChatKey();
@@ -1272,12 +1328,12 @@
       return;
     }
 
-    // 2. 键盘右箭头末尾新建 Swipe（对齐 RossAscends-mods.js，避免 .trigger('click') 绕过捕获监听）
+      // 2. 键盘右箭头末尾新建 Swipe（对齐 RossAscends-mods.js，避免 .trigger('click') 绕过捕获监听）
     if (e.key === 'ArrowRight' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       if (isInputElementFocused()) return;
       if (String($('#send_textarea').val() ?? '') !== '') return;
-      if ($('#character_popup').css('display') !== 'none') return;
-      if ($('#shadow_select_chat_popup').css('display') !== 'none') return;
+      if ($('#character_popup').is(':visible')) return;
+      if ($('#shadow_select_chat_popup').is(':visible')) return;
       if (UI_DOC.body.classList.contains('nGY2_body_scrollbar')) return;
 
       const mesId = getInterceptableLastSwipeMesId();
@@ -1338,15 +1394,17 @@
         width: var(--bottomFormBlockSize);
         height: var(--bottomFormBlockSize);
         margin: 0;
+        padding-right: 2px;
         border: none;
         cursor: pointer;
-        color: #e25555;
-        opacity: 0.9;
+        color: inherit;
+        opacity: 0.7;
+        transition: opacity var(--animation-duration-2x);
         order: 2;
       }
       #rightSendForm > #${STOP_BTN_ID}:hover {
         opacity: 1;
-        filter: brightness(1.15);
+        filter: brightness(1.2);
       }
       body[data-bg-generating="true"] #rightSendForm > #${STOP_BTN_ID} {
         display: flex;
@@ -1563,8 +1621,8 @@
   function mountUI() {
     if (!$(`#${STOP_BTN_ID}`).length && $('#mes_stop').length) {
       const $stop = $(`
-        <div id="${STOP_BTN_ID}" class="interactable" title="停止当前聊天的后台生成" tabindex="0">
-          <i class="fa-solid fa-stop"></i>
+        <div id="${STOP_BTN_ID}" class="mes_stop interactable" title="停止当前聊天的后台生成" tabindex="0">
+          <i class="fa-solid fa-circle-stop"></i>
         </div>
       `);
       $stop.insertAfter('#mes_stop');
