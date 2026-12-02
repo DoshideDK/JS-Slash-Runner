@@ -14,7 +14,7 @@
   'use strict';
 
   const LOG = '[后台生成]';
-  const VERSION = '0.2.0';
+  const VERSION = '0.2.1';
   const LOADED_REF = (() => {
     try {
       const m = String(import.meta.url || '').match(/@([^/]+)\//);
@@ -1266,6 +1266,33 @@
     launchBackgroundRegenerate();
   }
 
+  function diagnoseSwipeIntercept() {
+    const ctx = getContext();
+    const mesId = Array.isArray(ctx.chat) ? ctx.chat.length - 1 : -1;
+    const msg = mesId >= 0 ? ctx.chat[mesId] : null;
+    const swipesLen = Array.isArray(msg?.swipes) && msg.swipes.length > 0 ? msg.swipes.length : 1;
+    const curSwipeId = typeof msg?.swipe_id === 'number' ? msg.swipe_id : 0;
+    return {
+      singleReady: isSingleCharChatReady(),
+      popupOpen: isPopupOpen(),
+      nativeBusy: isNativeBusy(),
+      prepping: isPreppingPrompt(),
+      chatLen: ctx.chat?.length ?? 0,
+      mesId,
+      isUser: msg?.is_user,
+      isSystem: msg?.is_system,
+      tainted: ctx.chatMetadata?.tainted,
+      curSwipeId,
+      swipesLen,
+      domLastMesId: $('#chat .mes.last_mes').attr('mesid'),
+      activeTag: UI_DOC.activeElement?.tagName,
+      taValLen: String($('#send_textarea').val() ?? '').length,
+      charPopupVis: $('#character_popup').is(':visible'),
+      chatPopupVis: $('#shadow_select_chat_popup').is(':visible'),
+      tasksCount: getActiveTasks().length,
+    };
+  }
+
   function getInterceptableLastSwipeMesId() {
     if (!isSingleCharChatReady() || isPopupOpen() || isNativeBusy()) return -1;
     const ctx = getContext();
@@ -1372,7 +1399,12 @@
 
       if (e.key === 'ArrowRight') {
         const mesId = getInterceptableLastSwipeMesId();
-        if (mesId === -1) return;
+        if (mesId === -1) {
+          if (isChatBusy(computeCurrentChatKey())) {
+            console.warn(LOG, '[诊断] ArrowRight 放行走原生:', diagnoseSwipeIntercept());
+          }
+          return;
+        }
 
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -1455,7 +1487,12 @@
       if (!mesEl) return;
       const mesId = Number(mesEl.getAttribute('mesid'));
       const interceptableId = getInterceptableLastSwipeMesId();
-      if (interceptableId === -1 || mesId !== interceptableId) return;
+      if (interceptableId === -1 || mesId !== interceptableId) {
+        if (isChatBusy(computeCurrentChatKey())) {
+          console.warn(LOG, '[诊断] click .swipe_right 放行走原生:', { mesId, interceptableId, ...diagnoseSwipeIntercept() });
+        }
+        return;
+      }
 
       e.preventDefault();
       e.stopImmediatePropagation();
