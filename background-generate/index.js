@@ -1362,8 +1362,12 @@
     }
 
     // 2. 拦截最后一条 AI 消息的「末尾新建 Swipe」（.last_mes .swipe_right）
+    // 仅拦截用户真实点击（e.isTrusted）：键盘 ArrowRight 已在 onDocumentKeyDown 处理；
+    // 若拦截非 trusted 点击，会误捕获 RossAscends-mods.js 的 $('.swipe_right:last').trigger('click')，
+    // 在 jQuery 刚把 swipe_id 切到最后一条后立刻触发原生 elem.click()，导致划到最后一条时误触发新 roll。
     const swipeRight = targetEl.closest('.last_mes .swipe_right');
     if (swipeRight) {
+      if (!e.isTrusted) return;
       const mesEl = swipeRight.closest('.mes');
       if (!mesEl) return;
       const mesId = Number(mesEl.getAttribute('mesid'));
