@@ -15,11 +15,12 @@
   const EVENT_NS = '.fastChatMgr';
   const STYLE_ID = 'fast-chat-manager-style';
   const SYNC_BANNER_CLASS = 'fcm-sync-banner';
+  const SPACER_CLASS = 'fcm-spacer';
   const PROGRESS_CLASS = 'fcm-load-progress';
   const EMPTY_CLASS = 'fcm-empty-state';
 
   const FIRST_BATCH_SIZE = 15;
-  const CHUNK_SIZE = 15;
+  const CHUNK_SIZE = 20;
   const GROUP_CONCURRENCY = 8;
   const PRELOAD_DELAY_MS = 2000;
   const SEARCH_DEBOUNCE_MS = 280;
@@ -403,9 +404,15 @@
         border-radius: 6px;
         background: var(--black30a, rgba(0, 0, 0, 0.2));
       }
+      .${SPACER_CLASS} {
+        box-sizing: border-box;
+        width: 100%;
+        flex-shrink: 0;
+        pointer-events: none;
+      }
       .${PROGRESS_CLASS} {
         text-align: center;
-        padding: 8px 10px;
+        padding: 10px;
         font-size: 0.85em;
         opacity: 0.72;
       }
@@ -513,7 +520,7 @@
     if (!container || !templateSource) return;
 
     const { timestampToMoment } = getContextSafe();
-    const { preserveScroll = false, syncText = '' } = options;
+    const { preserveScroll = false, syncText = '', expectedTotal = items?.length || 0 } = options;
     const prevScrollTop = preserveScroll ? container.scrollTop : 0;
 
     container.textContent = '';
@@ -540,7 +547,43 @@
         buildChatRowElement(templateSource, items[i], ctxInfo.currentChat, ctxInfo.avatarImg, timestampToMoment),
       );
     }
+    const firstRowEl = firstFrag.firstElementChild;
+    const lastRowEl = firstFrag.lastElementChild;
     container.appendChild(firstFrag);
+
+    // 用首尾元素实际位置计算精确单条步进高度（含 margin / gap，不受空容器 clientHeight 干扰）
+    let avgRowHeight = 72;
+    if (firstRowEl && lastRowEl) {
+      if (firstEnd > 1) {
+        const stride = (lastRowEl.getBoundingClientRect().top - firstRowEl.getBoundingClientRect().top) / (firstEnd - 1);
+        if (stride > 10) avgRowHeight = stride;
+      } else {
+        const h = firstRowEl.getBoundingClientRect().height;
+        if (h > 10) avgRowHeight = h;
+      }
+    }
+
+    const totalForSpacer = Math.max(items.length, expectedTotal);
+    const remainingTotal = totalForSpacer - firstEnd;
+
+    // 用底部占位撑起最终总高度，让右侧滚动条滑块从首帧即定格在最终大小
+    let spacerEl = null;
+    let progressEl = null;
+    let spacerHeight = 0;
+    if (remainingTotal > 0) {
+      spacerHeight = Math.round(remainingTotal * avgRowHeight);
+      spacerEl = UI_DOCUMENT.createElement('div');
+      spacerEl.className = SPACER_CLASS;
+      spacerEl.style.height = `${spacerHeight}px`;
+
+      if (firstEnd < items.length) {
+        progressEl = UI_DOCUMENT.createElement('div');
+        progressEl.className = PROGRESS_CLASS;
+        progressEl.textContent = `已加载 ${firstEnd} / ${totalForSpacer} 条，后台加载中…`;
+        spacerEl.appendChild(progressEl);
+      }
+      container.appendChild(spacerEl);
+    }
 
     if (preserveScroll) {
       container.scrollTop = prevScrollTop;
@@ -552,12 +595,7 @@
       return;
     }
 
-    // 剩余条目：后台按帧分批追加，不阻塞主线程
-    const progressEl = UI_DOCUMENT.createElement('div');
-    progressEl.className = PROGRESS_CLASS;
-    progressEl.textContent = `已加载 ${firstEnd} / ${items.length} 条，后台加载中…`;
-    container.appendChild(progressEl);
-
+    // 剩余条目：后台按帧分批追加，每插一批等量扣减 spacer 高度，保证滑块不抖动
     let index = firstEnd;
 
     function appendNextChunk() {
@@ -574,17 +612,36 @@
         );
       }
 
-      if (progressEl.parentNode === container) {
-        container.insertBefore(frag, progressEl);
+      const batchFirstEl = frag.firstElementChild;
+      if (spacerEl && spacerEl.parentNode === container) {
+        container.insertBefore(frag, spacerEl);
       } else {
         container.appendChild(frag);
       }
+      const addedHeight = (batchFirstEl && spacerEl && spacerEl.parentNode === container)
+        ? Math.max(0, spacerEl.getBoundingClientRect().top - batchFirstEl.getBoundingClientRect().top)
+        : 0;
 
       if (index < items.length) {
-        progressEl.textContent = `已加载 ${index} / ${items.length} 条，后台加载中…`;
+        if (spacerEl) {
+          spacerHeight = Math.max(0, spacerHeight - addedHeight);
+          spacerEl.style.height = `${spacerHeight}px`;
+        }
+        if (progressEl) {
+          progressEl.textContent = `已加载 ${index} / ${totalForSpacer} 条，后台加载中…`;
+        }
         pendingChunkHandle = scheduleIdle(appendNextChunk);
       } else {
-        progressEl.remove();
+        if (spacerEl) {
+          const extraRemaining = totalForSpacer - items.length;
+          if (extraRemaining > 0) {
+            spacerHeight = Math.max(0, spacerHeight - addedHeight);
+            spacerEl.style.height = `${spacerHeight}px`;
+            progressEl?.remove();
+          } else {
+            spacerEl.remove();
+          }
+        }
         pendingChunkHandle = null;
       }
     }
@@ -774,9 +831,10 @@
           controller.signal,
           (firstBatch, totalCount) => {
             if (destroyed || token !== activeToken || !isPopupVisible()) return;
-            // 无缓存时，群组前 15 条一回来立刻上屏
+            // 无缓存时，群组前 15 条一回来立刻上屏，并按总数预先撑起滚动条高度
             if (!cached || cached.items.length === 0) {
               renderChatsProgressive(firstBatch, ctxInfo, token, {
+                expectedTotal: totalCount,
                 syncText: `已加载 ${firstBatch.length} / ${totalCount} 条，后台拉取剩余记录…`,
               });
             }

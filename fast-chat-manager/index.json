@@ -4,7 +4,7 @@
   "name": "快速聊天管理",
   "id": "7e3c9a42-6b18-4f5d-9c2a-8d1e4f7a2b93",
   "content": "(async () => {\n  const owner = 'DoshideDK';\n  const repo = 'JS-Slash-Runner';\n  const branch = 'main';\n  const path = 'fast-chat-manager/index.js';\n  const cdn = 'https://cdn.jsdelivr.net/gh';\n  let url = `${cdn}/${owner}/${repo}@${branch}/${path}?t=${Date.now()}`;\n\n  try {\n    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/commits/${branch}`, {\n      cache: 'no-store',\n      headers: { Accept: 'application/vnd.github+json' },\n    });\n    if (res.ok) {\n      const sha = (await res.json())?.sha;\n      if (sha) url = `${cdn}/${owner}/${repo}@${sha}/${path}`;\n    }\n  } catch (error) {\n    console.warn('[快速聊天管理] 获取最新提交失败，回退到分支地址', error);\n  }\n\n  await import(url);\n})();\n",
-  "info": "版本: 0.1.0\n类型: 酒馆助手脚本\n功能: 优化「管理聊天文件」弹窗：点击秒开、首屏立刻渲染最近 15 条并后台分批补齐、并发接口 + SWR 缓存 + 空闲预热、本地瞬时过滤 + 后台全文搜索。\n说明: 正文仅负责加载最新版本，实际代码从 CDN 拉取。",
+  "info": "版本: 0.1.1\n类型: 酒馆助手脚本\n功能: 优化「管理聊天文件」弹窗：点击秒开、首屏立刻渲染最近 15 条并预撑高度固定滚动条滑块、后台分批补齐、并发接口 + SWR 缓存 + 空闲预热、本地瞬时过滤 + 后台全文搜索。\n说明: 正文仅负责加载最新版本，实际代码从 CDN 拉取。",
   "button": {
     "enabled": false,
     "buttons": []
